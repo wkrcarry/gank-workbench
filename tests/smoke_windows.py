@@ -87,6 +87,10 @@ def check(session, target=None):
         try:
             session.run()
         except BaseException as e:
+            for name in ("runner.log", "boot.log"):
+                path = session.directory / name
+                if path.is_file():
+                    print(name, path.read_bytes()[-4000:].decode(errors="replace"), flush=True)
             errors.put(e)
     thread = threading.Thread(target=worker)
     thread.start()

@@ -11,7 +11,7 @@
 - **剪贴板**默认在 Debian 桌面窗口处于前台时双向同步文字和图片。可以在桌面窗口临时取消「同步剪贴板」，或在工作区设置中关闭并保存。已有工作区升级后默认开启。
 - **文件附件**可从资源管理器拖到 Claude 的附件输入区。每批最多 16 个本机普通文件，合计 100 MiB。只传入所选文件的副本。目标未接受时，在 Debian 的文件选择器中按 Ctrl+L，输入 `/run/gank-inbox/latest/` 选择最近一批文件。临时副本随客机关机清理。
 
-运行环境为 Windows x64，当前在 Windows 11 上构建。优先使用 Windows Hypervisor Platform（WHPX），未启用时自动使用 QEMU 软件模拟。软件模拟启动和运行 Electron 会较慢。正常使用无需安装 WSL、Docker、Go 或 Python。
+运行环境为 Windows x64，当前在 Windows 11 上构建。优先使用 Windows Hypervisor Platform（WHPX），未启用时自动使用 QEMU 软件模拟。在嵌套虚拟机中遇到 WHPX 启动失败时，可在启动前设置环境变量 `WORKBENCH_QEMU_ACCEL=tcg` 来使用软件模拟。软件模拟启动和运行 Electron 会较慢。正常使用无需安装 WSL、Docker、Go 或 Python。
 
 ## 从源码构建
 

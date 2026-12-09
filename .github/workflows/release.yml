@@ -157,6 +157,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Windows/build.py --qemu $qemu
       - name: Exercise CLI and desktop with a local TLS proxy
+        env:
+          WORKBENCH_QEMU_ACCEL: tcg
         run: python tests/smoke_windows.py --mode all
       - name: Test native desktop integration in an isolated window station
         run: python tests/test_windows_desktop_window.py

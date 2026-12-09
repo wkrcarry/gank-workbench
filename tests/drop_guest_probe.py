@@ -81,7 +81,8 @@ def wait_for_pointer(pointer, target):
     assert pointer.resolve(strict=True) == target
 
 
-with tempfile.TemporaryDirectory(prefix='gank-drop-qa-') as tmp:
+# Chromium workers can briefly retain their profile after the browser exits. The VM is disposable.
+with tempfile.TemporaryDirectory(prefix='gank-drop-qa-', ignore_cleanup_errors=True) as tmp:
     scratch = Path(tmp)
     page = scratch / 'target.html'
     page.write_text(PAGE)

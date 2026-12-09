@@ -15,7 +15,8 @@ Mac 和 Windows 从同一份 [Go 出口检测代码](ExitPolicyGo/probe.go) 构�
 | 触发方式 | 执行内容 | 产物 |
 | --- | --- | --- |
 | 拉取请求或推送到 `main` | 在 Mac 和 Windows 上运行公共检测测试及各自的主机测试 | 两端测试结果 |
-| Actions 中手动运行 **Test and release** | 在同一提交上构建应用，启动两端的命令行和桌面客机，测试通过后打包 | Actions 中可下载两个 Mac ZIP、一个 Windows ZIP 及各自的 SHA-256 |
+| Actions 中手动运行 **Test and release** | 在 GitHub 托管的 Mac 和 Windows 上从同一提交构建桌面应用，Windows 运行客机测试 | Mac 桌面 ZIP、Windows ZIP 及各自的 SHA-256 |
+| 手动运行时勾选自托管 Apple Silicon 测试 | Mac 额外运行完整虚拟机测试并构建命令行版，Windows 执行相同流程 | 两个 Mac ZIP、一个 Windows ZIP 及各自的 SHA-256 |
 | 推送 `v*` 标签 | 执行上述完整构建与测试，核对标签提交和三个包的摘要 | 同一条 GitHub Release，含三个 ZIP、`SHA256SUMS` 和记录提交的 `BUILD-INFO.txt` |
 
 完整 Mac 测试需要注册带有 `self-hosted`、`macOS`、`ARM64` 标签的 Apple Silicon 运行器。使用支持 Apple Virtualization 的 macOS 14 或更高版本，在已登录的图形会话中运行 Actions runner，准备好 Xcode Command Line Tools、Python 3.11+、Homebrew、GnuPG 和 NSS。Windows 流程使用托管的 x64 运行器，自动获取并校验 QEMU。

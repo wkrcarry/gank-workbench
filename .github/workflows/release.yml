@@ -6,6 +6,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      full_mac_vm:
+        description: '在自托管 Apple Silicon 上测试虚拟机并构建 Mac 命令行和桌面包'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,10 +69,16 @@ jobs:
           swiftc -swift-version 5 Sources/DesktopStatus.swift tests/DesktopStatusTests.swift -o "$RUNNER_TEMP/desktop-status-tests"
           "$RUNNER_TEMP/desktop-status-tests"
 
+  macos-desktop:
+    name: Build Mac desktop
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' && !inputs.full_mac_vm
+    uses: ./.github/workflows/build-macos.yml
+
   macos:
     name: Mac VM tests and packages
     needs: checks
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'workflow_dispatch' && inputs.full_mac_vm) || startsWith(github.ref, 'refs/tags/v')
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:

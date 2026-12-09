@@ -12,7 +12,7 @@ from media import iso
 HERE = Path(__file__).resolve().parent
 CACHE = HERE.parent / ".guest-build/windows"
 ARTIFACTS = {
-    "debian.qcow2": ("https://cloud.debian.org/images/cloud/trixie/20261208-2686/debian-13-generic-amd64.qcow2", "sha512",
+    "debian.qcow2": ("https://cloud.debian.org/images/cloud/trixie/20261208-2686/debian-13-generic-amd64-20261208-2686.qcow2", "sha512",
                      "2f6149e776a8d64b7d3d4625786ac51e0ce39804d1f8bfe4b6a38ad08b67d670d5812a2b1707294878312afad6dcce587b47d40b90954a467ad919204e9b2d78"),
     "claude.bin": ("https://downloads.claude.ai/claude-code-releases/2.1.332/linux-x64/claude", "sha256",
                    "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"),

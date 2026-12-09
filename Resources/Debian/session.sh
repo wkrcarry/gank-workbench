@@ -1,0 +1,175 @@
+#!/bin/sh
+# Trusted PID 1 from the read-only application seed.
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/root
+exec </dev/hvc0 >/dev/hvc0 2>&1
+chmod 0600 /dev/hvc1
+shutdown_guest() {
+  result=$?
+  trap - EXIT HUP TERM INT
+  if [ "$result" -ne 0 ]; then
+    echo "[workbench] Debian session failed (status $result)."
+    printf 'DESKTOP_FAILED\n' >/dev/hvc1
+  fi
+  kill -TERM -1 2>/dev/null || true
+  sleep .3
+  kill -KILL -1 2>/dev/null || true
+  sync
+  mount -o remount,ro / 2>/dev/null || true
+  /bin/busybox poweroff -f
+}
+trap shutdown_guest EXIT
+trap 'exit 0' TERM HUP INT
+desktop_error() {
+  printf '[workbench:error] %s\n' "$*" >&2
+  exit 1
+}
+(while [ ! -f /run/hostctl/poweroff ]; do sleep 1; done; kill -TERM 1) &
+mode= host=workbench zone=UTC online= shared_project=
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    sandbox.mode=*) mode=${arg#*=} ;;
+    sandbox.hostname=*) host=${arg#*=} ;;
+    sandbox.timezone=*) zone=${arg#*=} ;;
+    sandbox.project=shared) shared_project=1 ;;
+    sandbox.proxy=17895) online=1 ;;
+  esac
+done
+case "$mode" in desktop|import|export) ;; *) exit 1 ;; esac
+if [ "$mode" = desktop ] && [ -z "$online" ]; then
+  desktop_error 'Debian 桌面需要配置代理，Claude 未启动。'
+fi
+case "$mode" in
+  desktop) python3 /run/seed/desktop-storage.py & ;;
+  import) python3 /run/seed/desktop-storage.py --once ;;
+esac
+case "$host" in ''|*[!a-zA-Z0-9.-]*) exit 1 ;; esac
+case "$zone" in ''|/*|*..*|*[!a-zA-Z0-9_+./-]*) exit 1 ;; esac
+[ -f "/usr/share/zoneinfo/$zone" ]
+ln -snf "/usr/share/zoneinfo/$zone" /etc/localtime
+export TZ="$zone"
+hostname "$host"
+if ! id sandbox >/dev/null 2>&1; then useradd -m -s /bin/bash sandbox; fi
+uid=$(id -u sandbox)
+gid=$(id -g sandbox)
+sandbox_home=/home/sandbox
+runtime_dir=/run/user/$uid
+as_user() {
+  setpriv --reuid="$uid" --regid="$gid" --init-groups -- env HOME="$sandbox_home" \
+    USER=sandbox LOGNAME=sandbox XDG_RUNTIME_DIR="$runtime_dir" "$@"
+}
+as_user mkdir -p "$sandbox_home/workspace"
+selection=/var/lib/workbench-project
+mkdir -p "$selection"
+project="$sandbox_home/workspace"
+if [ -f "$selection/current" ]; then
+  current=$(cat "$selection/current")
+  case "$current" in ''|*[!0-9a-f]*) exit 1 ;; esac
+  [ "${#current}" = 32 ] || exit 1
+  project="$sandbox_home/workspace-imports/$current"
+fi
+case "$mode" in
+  import)
+    imported=$(as_user python3 /run/seed/project_transfer.py import "$sandbox_home/workspace-imports" < /dev/vdb)
+    case "$imported" in ''|*[!0-9a-f]*) exit 1 ;; esac
+    [ "${#imported}" = 32 ] && [ ! -f /run/hostctl/poweroff ]
+    printf '%s\n' "$imported" > "$selection/current.tmp"
+    mv "$selection/current.tmp" "$selection/current"
+    ;;
+  export)
+    as_user python3 /run/seed/project_transfer.py export "$project" > /dev/vdb
+    ;;
+esac
+if [ "$mode" != desktop ]; then sync; printf 'TRANSFER_OK\n' > /dev/hvc1; exit 0; fi
+printf 'DESKTOP_DISPLAY\n' >/dev/hvc1
+if [ -n "$shared_project" ]; then
+  project=/run/workbench-project
+  mkdir "$project"
+  mount -t virtiofs -o rw,nodev,nosuid project "$project" ||
+    desktop_error '无法挂载授权的项目目录。请确认文件夹仍可访问，再打开 Claude。'
+  # VirtioFS can present host-owned files as UID 0. Trust only the project the
+  # user granted, for this session, without writing to either Git config file.
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$project"
+  if [ -e "$sandbox_home/项目" ] || [ -L "$sandbox_home/项目" ]; then
+    [ "$(readlink "$sandbox_home/项目")" = "$selection/active" ] ||
+      desktop_error 'Debian 的 ~/项目 已被其他文件占用。请先取消共享，在沙盒中移走或重命名该文件，再授权目录。'
+  fi
+fi
+ln -snfT "$project" "$selection/active"
+if [ ! -e "$sandbox_home/项目" ] && [ ! -L "$sandbox_home/项目" ]; then
+  as_user ln -s "$selection/active" "$sandbox_home/项目"
+fi
+
+mkdir -p /dev/pts /dev/shm /tmp /run/dbus
+mount -t devpts -o mode=0620,gid=5 devpts /dev/pts
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+install -d -m 1777 /tmp/.X11-unix
+install -Dm0644 /run/seed/workbench-browser.desktop /usr/local/share/applications/workbench-browser.desktop
+install -d -m 0755 /etc/xdg/xdg-desktop-portal
+printf '[preferred]\ndefault=gtk\n' > /etc/xdg/xdg-desktop-portal/openbox-portals.conf
+install -d -o "$uid" -g "$gid" -m 0700 "$runtime_dir"
+if [ ! -s /etc/machine-id ]; then dbus-uuidgen > /etc/machine-id; fi
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle --timeout=20
+dbus-daemon --system --fork
+ip link set lo up
+for link in /sys/class/net/*; do
+  [ "${link##*/}" = lo ] || { echo '[workbench] Unexpected network interface'; exit 1; }
+done
+[ -z "$(ip -4 route show default)" ] && [ -z "$(ip -6 route show default)" ] || exit 1
+if [ -n "$online" ]; then
+  as_user python3 /run/seed/workbench-proxy &
+  relay=$!
+  i=0
+  until ss -H -ltn 'sport = :17895' | grep -q '127.0.0.1:17895'; do
+    kill -0 "$relay" && [ "$i" -lt 50 ] || exit 1
+    i=$((i + 1)); sleep .1
+  done
+  export https_proxy=http://127.0.0.1:17895 http_proxy=http://127.0.0.1:17895
+  export HTTPS_PROXY="$https_proxy" HTTP_PROXY="$http_proxy"
+  export no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1
+  printf 'NETWORK_READY\n' >/dev/hvc1
+fi
+
+export DISPLAY=:0 XAUTHORITY=/run/workbench.xauth XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Openbox
+touch "$XAUTHORITY"
+xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+chgrp "$gid" "$XAUTHORITY"
+chmod 0640 "$XAUTHORITY"
+setsid -c /usr/lib/xorg/Xorg "$DISPLAY" vt1 -keeptty -noreset -nolisten tcp \
+  -auth "$XAUTHORITY" -config /run/seed/xorg.conf </dev/tty1 &
+xorg=$!
+i=0
+until xdpyinfo >/dev/null 2>&1; do
+  kill -0 "$xorg" && [ "$i" -lt 150 ] || { echo '[workbench] X11 failed to start'; exit 1; }
+  i=$((i + 1)); sleep .2
+done
+printf 'DESKTOP_PROXY_CHECK\n' >/dev/hvc1
+if ! as_user python3 /run/seed/check-desktop-proxy.py; then
+  desktop_error 'Debian 内的代理连接失败，Claude 未启动。请检查代理后重试。'
+fi
+printf 'DESKTOP_CLIENT\n' >/dev/hvc1
+as_user dbus-run-session -- /bin/sh /run/seed/desktop-session.sh &
+desktop=$!
+i=0
+visible_claude_window() {
+  for window in $(xprop -root _NET_CLIENT_LIST | grep -oE '0x[0-9a-fA-F]+'); do
+    if xprop -id "$window" WM_CLASS 2>/dev/null |
+       grep -Fxq 'WM_CLASS(STRING) = "com.anthropic.claude", "com.anthropic.Claude"' &&
+       xwininfo -id "$window" 2>/dev/null | grep -q 'Map State: IsViewable'; then return 0; fi
+  done
+  return 1
+}
+until visible_claude_window; do
+  kill -0 "$xorg" && kill -0 "$desktop" && [ "$i" -lt 180 ] || {
+    echo '[workbench] The Claude Desktop window did not appear.'; exit 1
+  }
+  i=$((i + 1)); sleep .5
+done
+echo '[workbench] READY mode=desktop'
+printf 'READY\n' >/dev/hvc1
+wait "$desktop"

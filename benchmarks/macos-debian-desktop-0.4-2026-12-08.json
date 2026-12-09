@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-08",
+  "app_version": "0.4.0",
+  "host": "macOS arm64",
+  "guest": "Debian 13.8 arm64",
+  "claude_desktop": "18.35363.2",
+  "compressed_rootfs_bytes": 697658313,
+  "compressed_rootfs_sha256": "13743423d9156dbb8cc207ba88e95993e7e8faa1a7ab801edaa3d212716bcec4",
+  "signed_app_allocated_bytes": 1350823936,
+  "new_desktop_disk_allocated_bytes": 1986506752,
+  "disk_capacity_bytes": 5000000000,
+  "app_and_one_workspace_bytes": 3337330688,
+  "app_window_class": [
+    "com.anthropic.claude",
+    "com.anthropic.Claude"
+  ],
+  "desktop_uid": 1000,
+  "checks": {
+    "bundle_signature": "pass",
+    "workbench_desktop_entry_created_isolated_instance": "pass",
+    "guest_window_visible": "pass",
+    "temporary_project_import_boot_export": "pass",
+    "guest_https_handler": "workbench-browser.desktop",
+    "guest_claude_uri_handler": "com.anthropic.Claude.desktop",
+    "desktop_started_behind_local_test_proxy": "pass",
+    "real_account_chat_or_code": "not exercised"
+  },
+  "screenshot": "debian-claude-desktop.png",
+  "screenshot_network": "offline"
+}

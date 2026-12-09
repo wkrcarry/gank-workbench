@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Chromium
+Type=Application
+Exec=/run/seed/workbench-browser %u
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
+NoDisplay=true

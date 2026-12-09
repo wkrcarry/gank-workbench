@@ -1,0 +1,79 @@
+#!/bin/sh
+# The Alpine initramfs only supplies the boot drivers and ext4 formatter.
+# The persistent root, init session and desktop userspace are Debian.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s
+fail() {
+  trap - EXIT
+  echo "[workbench] Debian boot failed: $*" >/dev/console
+  if [ -c /dev/hvc1 ]; then printf 'DESKTOP_FAILED\n' >/dev/hvc1; fi
+  sync
+  poweroff -f
+  sleep 3600
+}
+trap 'fail "initialization interrupted at line $LINENO"' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /seed /modules /newroot
+modprobe virtio_blk
+modprobe virtiofs
+mount -t virtiofs -o ro seed /seed
+modprobe loop
+modprobe squashfs
+mount -t squashfs -o loop,ro /seed/modloop /modules
+mount --bind /modules/modules /usr/lib/modules
+modprobe ext4
+cmdline=" $(cat /proc/cmdline) "
+case "$cmdline" in *" sandbox.proxy=17895 "*) modprobe vmw_vsock_virtio_transport ;; esac
+case "$cmdline" in
+  *" sandbox.mode=desktop "*)
+    for driver in virtio_gpu xhci_pci hid_generic usbhid evdev; do modprobe "$driver"; done
+    ;;
+  *" sandbox.mode=import "*|*" sandbox.mode=export "*) ;;
+  *) fail 'unknown Debian session mode' ;;
+esac
+i=0
+while [ ! -b /dev/vda ]; do
+  i=$((i + 1)); [ "$i" -lt 50 ] || fail 'desktop disk unavailable'; sleep .1
+done
+info=$(blkid /dev/vda || true)
+if [ -z "$info" ]; then
+  [ "$(head -c 22 /dev/vda)" = WORKBENCH-NEW-DISK-v1 ] || fail 'unrecognized disk'
+  printf 'DESKTOP_DISK\n' >/dev/hvc1
+  echo '[workbench] Preparing the Debian desktop disk' >/dev/console
+  mkdir /bootstrap
+  tar -xzf /seed/rootfs.tgz -C /bootstrap
+  mkdir -p /bootstrap/run/seed
+  mount --bind /seed /bootstrap/run/seed
+  mount --bind /dev /bootstrap/dev
+  chroot /bootstrap /bin/sh -ec '/sbin/apk --force-non-repository --no-network --repositories-file /dev/null add /run/seed/apks/e2fsprogs-*.apk /run/seed/apks/libcom_err-*.apk /run/seed/apks/libuuid-*.apk /run/seed/apks/libblkid-*.apk /run/seed/apks/libeconf-*.apk'
+  # The sparse device has room for future growth. Format only the original
+  # 5 GB starting filesystem (1,220,703 complete 4 KiB blocks).
+  chroot /bootstrap /sbin/mke2fs -q -F -t ext4 -m 0 -b 4096 -E nodiscard -L WORKBENCH-DESK /dev/vda 1220703
+  dd if=/dev/zero of=/dev/vda bs=1 count=22 conv=notrunc 2>/dev/null
+  umount /bootstrap/dev
+  umount /bootstrap/run/seed
+else
+  case "$info" in *'LABEL="WORKBENCH-DESK"'*) ;; *) fail 'the selected disk is not a Debian workspace' ;; esac
+fi
+mount -t ext4 /dev/vda /newroot
+if [ ! -f /newroot/etc/workbench-debian-v1 ]; then
+  printf 'DESKTOP_INSTALL\n' >/dev/hvc1
+  echo '[workbench] 正在安装 Debian 桌面环境，首次打开需要一些时间。' >/dev/console
+  tar -xzpf /seed/debian-rootfs.tgz -C /newroot
+  chroot /newroot /bin/sh -ec 'test -r /etc/debian_version && command -v claude-desktop >/dev/null' || fail 'incomplete Debian desktop image'
+  sync
+  touch /newroot/etc/workbench-debian-v1
+  sync
+fi
+mkdir -p /newroot/run /newroot/proc /newroot/sys /newroot/dev
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /newroot/run
+mkdir -p /newroot/run/seed /newroot/run/hostctl
+mount --bind /seed /newroot/run/seed
+mount -t virtiofs -o ro control /newroot/run/hostctl
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /dev /newroot/dev
+exec switch_root /newroot /bin/sh /run/seed/session.sh

@@ -1,0 +1,555 @@
+import AppKit
+import SwiftUI
+
+@main
+struct ClaudeSandboxApp: App {
+    @NSApplicationDelegateAdaptor(WorkbenchAppDelegate.self) private var appDelegate
+    @StateObject private var workspace = SandboxWorkspace()
+    private let title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+        ?? ProcessInfo.processInfo.processName
+
+    var body: some Scene {
+        Window(Text(verbatim: title), id: "workspace") {
+            Group {
+                if let session = workspace.session {
+                    ConsoleScreen(session: session) { workspace.finishConsole() }.id(session.id)
+                } else {
+                    WorkspaceView(model: workspace)
+                }
+            }.frame(minWidth: 740, minHeight: 530)
+        }
+        .defaultSize(width: 850, height: 590)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
+    }
+}
+
+@MainActor
+private final class SandboxWorkspace: ObservableObject {
+    @Published var session: VMConsole?
+    @Published var items: [SandboxSpec] = []
+    @Published var selection: UUID?
+    @Published var progress: String?
+    @Published var startedAt = Date()
+    @Published var message = ""
+    @Published var isError = false
+    @Published var canSave = false
+    @Published var observedRunning: [UUID: Bool] = [:]
+
+    private let queue = DispatchQueue(label: "ClaudeSandbox.runtime", qos: .userInitiated)
+
+    init() {
+        // A closed runner pipe reports a failed write without terminating the GUI.
+        signal(SIGPIPE, SIG_IGN)
+        reload()
+        let args = CommandLine.arguments
+        if let spec = selected, let mode = [WorkbenchMode.desktop, .claude, .shell].first(where: { args.contains("--" + $0.rawValue) }) {
+            start(spec, mode: mode)
+        }
+    }
+
+    var selected: SandboxSpec? { items.first { $0.id == selection } }
+
+    func reload() {
+        do {
+            items = try WorkspaceStore.load()
+            if items.isEmpty {
+                let spec = SandboxSpec(id: UUID(), name: "本地工作区", hostname: "workbench",
+                                       cpus: 2, memoryMiB: 4096, online: false)
+                try WorkspaceStore.save([spec])
+                items = [spec]
+            }
+            if selected == nil { selection = items.first?.id }
+            canSave = true
+            message = ""
+            isError = false
+        } catch {
+            canSave = false
+            report("读取沙盒列表失败。\n\(error.localizedDescription)", error: true)
+        }
+    }
+
+    func save(_ spec: SandboxSpec) throws {
+        try spec.validate()
+        var updated = items
+        let index = updated.firstIndex { $0.id == spec.id }
+        if let index { updated[index] = spec } else { updated.append(spec) }
+        try WorkspaceStore.save(updated)
+        items = updated
+        selection = spec.id
+        report(index == nil ? "已创建「\(spec.name)」。Linux 环境已随应用准备。"
+               : "已保存「\(spec.name)」的设置。若沙盒正在运行，请先停止再启动以应用修改。")
+    }
+
+    func start(_ spec: SandboxSpec, mode: WorkbenchMode) {
+        do {
+            let terminal = try VMConsole(spec, mode: mode)
+            session = terminal
+            WorkbenchAppDelegate.session = terminal
+            if mode == .desktop {
+                terminal.startDesktop { [weak self] problem in
+                    self?.finishConsole()
+                    self?.report(problem, error: true)
+                }
+            }
+        } catch { report(error.localizedDescription, error: true) }
+    }
+
+    func finishConsole() {
+        if let session { observedRunning[session.spec.id] = false }
+        session = nil
+        WorkbenchAppDelegate.session = nil
+        message = ""
+    }
+
+    func stop(_ spec: SandboxSpec) {
+        run("正在停止「\(spec.name)」…", work: {
+            try Runtime.stop(spec)
+        }, finish: { _ in
+            self.observedRunning[spec.id] = false
+            self.report("已停止「\(spec.name)」。")
+        })
+    }
+
+    func transfer(_ spec: SandboxSpec, importing: Bool) {
+        let picker = NSOpenPanel()
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.allowsMultipleSelection = false
+        picker.prompt = importing ? "导入这个目录的副本" : "导出到这里"
+        picker.message = importing ? "选中的文件夹会复制到沙盒。工作台跳过 .git、.env、密钥文件及链接，修改保留在副本里。" : "工作台会在所选位置创建一个新目录。"
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        run(importing ? "正在导入项目副本…" : "正在导出项目副本…", work: {
+            try Runtime.transfer(spec, folder: folder, importing: importing)
+        }, finish: { result in
+            self.report(importing ? result : "已导出到 " + result)
+        })
+    }
+
+    func saveProxy(_ address: String, for spec: SandboxSpec) throws {
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        var updated = spec
+        updated.proxyEndpoint = value.isEmpty ? nil : try HTTPProxyEndpoint(value).url
+        updated.online = updated.proxyEndpoint != nil
+        try save(updated)
+    }
+
+    func chooseProject(_ spec: SandboxSpec) {
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.prompt = "允许读写此文件夹"
+        picker.message = "Debian 和 Claude 将能读取这里的内容。编辑和删除会直接作用于本机文件。"
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        changeProject(spec, to: folder)
+    }
+
+    func changeProject(_ spec: SandboxSpec, to folder: URL?) {
+        run("正在更新项目授权…", work: {
+            guard try !Runtime.isRunning(spec) else {
+                throw WorkspaceError("请先停止正在运行的沙盒，再更改项目授权。")
+            }
+            return try folder.map { try SharedProjectFolder($0, excluding: [Runtime.root, Bundle.main.bundleURL]) }
+        }, finish: { grant in
+            var updated = spec
+            updated.desktopProject = grant
+            try self.save(updated)
+            self.report(grant == nil ? "已取消共享本机文件夹。" : "已授权；下次打开 Claude 时可在 ~/项目 中使用。")
+        })
+    }
+
+    func remove(_ spec: SandboxSpec) {
+        run("正在删除「\(spec.name)」…", work: {
+            try Runtime.remove(spec)
+        }, finish: { _ in
+            let updated = self.items.filter { $0.id != spec.id }
+            try WorkspaceStore.save(updated)
+            self.items = updated
+            if self.selection == spec.id { self.selection = updated.first?.id }
+            self.observedRunning.removeValue(forKey: spec.id)
+            self.report("已删除「\(spec.name)」。")
+        })
+    }
+
+    func refresh(_ spec: SandboxSpec) {
+        run("正在查询「\(spec.name)」的状态…", work: {
+            try Runtime.isRunning(spec)
+        }, finish: { state in
+            self.observedRunning[spec.id] = state
+            self.report("已更新「\(spec.name)」的运行状态。")
+        })
+    }
+
+    func check() {
+        run("正在检查本机运行环境…", work: { try Runtime.check() }, finish: { output in
+            self.report(output.isEmpty ? "运行环境检查通过。" : output)
+        })
+    }
+
+    func usage() {
+        run("正在读取资源占用…", work: { try Runtime.usage() }, finish: { output in
+            self.report(output.isEmpty ? "当前没有资源占用记录。" : output)
+        })
+    }
+
+    func openHelp() {
+        guard let url = Bundle.main.url(forResource: "使用说明", withExtension: "md"),
+              NSWorkspace.shared.open(url) else {
+            report("未能打开使用说明。请查看应用包 Contents/Resources 下的「使用说明.md」。", error: true)
+            return
+        }
+    }
+
+    private func run<Output>(_ label: String, work: @escaping () throws -> Output,
+                             finish: @escaping (Output) throws -> Void) {
+        guard progress == nil else { return }
+        progress = label
+        startedAt = Date()
+        message = ""
+        isError = false
+        queue.async {
+            let result = Result { try work() }
+            DispatchQueue.main.async {
+                defer { self.progress = nil }
+                do {
+                    try finish(result.get())
+                } catch {
+                    self.report(error.localizedDescription, error: true)
+                }
+            }
+        }
+    }
+
+    private func report(_ text: String, error: Bool = false) {
+        message = text
+        isError = error
+    }
+}
+
+private struct WorkspaceView: View {
+    @ObservedObject var model: SandboxWorkspace
+    @State private var editor: EditorTarget?
+    @State private var deleting: SandboxSpec?
+    @State private var exitRules: SandboxSpec?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("我的沙盒").font(.headline).padding(.horizontal, 14)
+                    List(selection: $model.selection) {
+                        ForEach(model.items) { spec in
+                            Label(spec.name, systemImage: Runtime.isDebianDesktop ? "desktopcomputer" : "terminal").tag(spec.id)
+                        }
+                    }
+                    .listStyle(.sidebar)
+                    Button { editor = EditorTarget(existing: nil) } label: {
+                        Label("新建沙盒", systemImage: "plus")
+                    }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(!model.canSave)
+                    .padding(.horizontal, 14)
+                }
+                .padding(.vertical, 16)
+                .frame(width: 215)
+                .background(Color(nsColor: .controlBackgroundColor))
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let spec = model.selected {
+                            if Runtime.isDebianDesktop {
+                                DesktopSettingsView(model: model, spec: spec,
+                                    edit: { editor = EditorTarget(existing: spec) },
+                                    rules: { exitRules = spec }, remove: { deleting = spec }).id(spec.id)
+                            } else {
+                                details(spec)
+                            }
+                        } else {
+                            Text("创建第一个沙盒").font(.title2.weight(.semibold))
+                            Text("点击左侧「新建沙盒」，设置独立的工作环境。")
+                                .foregroundStyle(.secondary)
+                        }
+                        if let progress = model.progress {
+                            Divider()
+                            HStack(alignment: .top, spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(progress)
+                                    HStack(spacing: 4) {
+                                        Text("已用时间")
+                                        Text(model.startedAt, style: .timer).monospacedDigit()
+                                    }.font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if !model.message.isEmpty {
+                            Divider()
+                            Label(model.isError ? "操作遇到问题" : "操作结果",
+                                  systemImage: model.isError ? "exclamationmark.triangle" : "info.circle")
+                                .font(.headline)
+                            Text(model.message).textSelection(.enabled)
+                            if !model.canSave {
+                                Button("重新读取列表") { model.reload() }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Divider()
+            HStack {
+                Button("检查运行环境") { model.check() }.disabled(model.progress != nil)
+                Button("查看资源占用") { model.usage() }.disabled(model.progress != nil)
+                Spacer()
+                if !Runtime.isDebianDesktop { Button("使用说明") { model.openHelp() } }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        .sheet(item: $exitRules) { spec in ExitRuleSettings(spec: spec) }
+        .sheet(item: $editor) { target in SandboxEditor(model: model, existing: target.existing) }
+        .alert("删除这个沙盒？", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { spec in
+            Button("取消", role: .cancel) {}
+            Button("删除沙盒", role: .destructive) { model.remove(spec) }
+        } message: { spec in
+            Text(Runtime.isDebianDesktop
+                 ? "将删除「\(spec.name)」的 Debian 系统盘和盘内文件。共享的 Mac 项目文件保留。"
+                 : "「\(spec.name)」的沙盒环境和专用数据将被删除。请先备份需要保留的文件。此操作无法撤销。")
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ spec: SandboxSpec) -> some View {
+        Text(spec.name).font(.largeTitle.weight(.semibold)).textSelection(.enabled)
+        Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 8) {
+            field("主机名", spec.hostname)
+            field("时区", spec.online ? "自动跟随代理出口" : "UTC")
+            field("资源上限", "\(spec.cpus) 核 CPU · \(spec.memoryMiB) MiB 内存")
+            field("网络", spec.online && spec.proxyEndpoint?.isEmpty == false ? "使用指定 HTTP 代理" : "离线")
+            field("项目", "终端磁盘内的独立副本")
+            GridRow {
+                Text("上次确认状态").foregroundStyle(.secondary)
+                HStack {
+                    Text(model.observedRunning[spec.id].map { $0 ? "运行中" : "已停止" } ?? "尚未检查")
+                    Button("刷新") { model.refresh(spec) }.disabled(model.progress != nil)
+                }
+            }
+        }
+        HStack(spacing: 10) {
+            Button("打开 Claude Code 命令行") { model.start(spec, mode: .claude) }.buttonStyle(.borderedProminent)
+            Button("打开终端") { model.start(spec, mode: .shell) }
+            Button("停止") { model.stop(spec) }
+        }
+        .disabled(model.progress != nil)
+        HStack {
+            Button("导入项目副本…") { model.transfer(spec, importing: true) }
+            Button("导出工作目录…") { model.transfer(spec, importing: false) }
+        }.disabled(model.progress != nil || model.observedRunning[spec.id] == true)
+        Text(spec.online && spec.proxyEndpoint?.isEmpty == false
+             ? "当前工作环境使用指定的 HTTP 代理。首次使用 Claude 时需要登录。"
+             : "离线时可打开工作环境。要登录或连接模型，请在设置中填写 HTTP 代理。")
+            .font(.callout).foregroundStyle(.secondary)
+        HStack {
+            Button("编辑设置") { editor = EditorTarget(existing: spec) }
+            if spec.online, spec.proxyEndpoint?.isEmpty == false {
+                Button("出口规则…") { exitRules = spec }
+            }
+            Button("删除…", role: .destructive) { deleting = spec }
+        }
+        .disabled(!model.canSave || model.progress != nil)
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled)
+        }
+    }
+}
+
+private struct DesktopSettingsView: View {
+    @ObservedObject var model: SandboxWorkspace
+    let spec: SandboxSpec
+    let edit: () -> Void
+    let rules: () -> Void
+    let remove: () -> Void
+    @State private var address: String
+    @State private var proxyError = ""
+
+    init(model: SandboxWorkspace, spec: SandboxSpec, edit: @escaping () -> Void,
+         rules: @escaping () -> Void, remove: @escaping () -> Void) {
+        self.model = model
+        self.spec = spec
+        self.edit = edit
+        self.rules = rules
+        self.remove = remove
+        _address = State(initialValue: spec.online ? spec.proxyEndpoint ?? "" : "")
+    }
+
+    private var unsaved: Bool { address != (spec.online ? spec.proxyEndpoint ?? "" : "") }
+
+    private func saveProxy() {
+        do {
+            try model.saveProxy(address, for: spec)
+            address = model.selected?.proxyEndpoint ?? ""
+            proxyError = ""
+        } catch { proxyError = error.localizedDescription }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(spec.name).font(.largeTitle.weight(.semibold))
+                Spacer()
+                Button("打开 Claude 桌面版") { model.start(spec, mode: .desktop) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(unsaved || spec.configuredProxy == nil)
+            }
+            Divider()
+            Text("网络代理").font(.headline)
+            HStack {
+                TextField("http://主机:端口", text: $address).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("HTTP 代理地址").onSubmit { if unsaved { saveProxy() } }
+                    .onChange(of: address) { _, _ in proxyError = "" }
+                Button("保存代理", action: saveProxy).disabled(!unsaved)
+                Button("出口规则…", action: rules).disabled(spec.configuredProxy == nil || unsaved)
+            }
+            Text(proxyError.isEmpty ? (unsaved ? "保存地址后即可验证代理并启动。" :
+                (spec.configuredProxy == nil ? "请先配置 HTTP 代理。" : "启动时验证代理，连接失败时阻止 Claude 启动。")) : proxyError)
+                .font(.callout).foregroundStyle(proxyError.isEmpty ? Color.secondary : Color.red)
+            Divider()
+            Text("本机项目").font(.headline)
+            if let project = spec.desktopProject {
+                Text(project.path).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                Text("Debian 路径  ~/项目   ·   可读写，编辑确认在 Claude 中设置")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("尚未共享本机文件夹").foregroundStyle(.secondary)
+            }
+            HStack {
+                Button(spec.desktopProject == nil ? "选择文件夹…" : "更换文件夹…") { model.chooseProject(spec) }
+                if spec.desktopProject != nil {
+                    Button("取消共享") { model.changeProject(spec, to: nil) }
+                }
+            }
+            Divider()
+            HStack {
+                Text("沙盒资源").font(.headline)
+                Spacer()
+                Button("编辑设置…", action: edit)
+            }
+            Text("\(spec.cpus) 核 CPU · \(spec.memoryMiB) MiB 内存")
+            Text("系统盘   " + Runtime.desktopDiskUsage(spec))
+            HStack {
+                Button("停止沙盒") { model.stop(spec) }
+                Button("导出沙盒内的项目副本…") { model.transfer(spec, importing: false) }
+                Spacer()
+                Button("删除沙盒…", role: .destructive, action: remove)
+            }
+        }.disabled(model.progress != nil || !model.canSave)
+    }
+}
+
+private struct EditorTarget: Identifiable {
+    let id = UUID()
+    let existing: SandboxSpec?
+}
+
+private struct SandboxEditor: View {
+    @ObservedObject var model: SandboxWorkspace
+    private let id: UUID
+    private let editing: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var hostname: String
+    @State private var cpus: Int
+    @State private var memory: String
+    @State private var endpoint: String
+    @State private var online: Bool
+    @State private var error = ""
+
+    init(model: SandboxWorkspace, existing: SandboxSpec?) {
+        self.model = model
+        let id = existing?.id ?? UUID()
+        self.id = id
+        editing = existing != nil
+        _name = State(initialValue: existing?.name ?? "")
+        _hostname = State(initialValue: existing?.hostname ?? "box-" + id.uuidString.prefix(8).lowercased())
+        _cpus = State(initialValue: existing?.cpus ?? 2)
+        _memory = State(initialValue: String(existing?.memoryMiB ?? 4096))
+        _online = State(initialValue: existing?.online == true && existing?.proxyEndpoint?.isEmpty == false)
+        _endpoint = State(initialValue: existing?.proxyEndpoint ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(editing ? "编辑沙盒设置" : "新建沙盒").font(.title2.weight(.semibold))
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+                GridRow { Text("名称"); TextField("例如：文档项目", text: $name) }
+                GridRow { Text("主机名"); TextField("box-project", text: $hostname) }
+                GridRow { Text("时区"); Text(Runtime.isDebianDesktop || online ? "自动跟随代理出口" : "UTC") }
+                GridRow { Text("CPU 上限"); Stepper("\(cpus) 核", value: $cpus, in: 1...8) }
+                GridRow { Text("内存上限"); TextField("512–8192 MiB", text: $memory) }
+                if !Runtime.isDebianDesktop {
+                    GridRow {
+                        Text("网络")
+                        Picker("网络", selection: $online) {
+                            Text("指定代理").tag(true)
+                            Text("离线").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    if online {
+                        GridRow {
+                            Text("HTTP 代理")
+                            TextField("http://主机:端口", text: $endpoint)
+                        }
+                    }
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            Text(editing ? "如沙盒正在运行，保存后先停止再启动。项目与登录数据保留。" : "内存以 MiB 为单位，可设为 512–8192。")
+                .font(.callout).foregroundStyle(.secondary)
+            if !error.isEmpty {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(editing ? "保存" : "创建") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(24).frame(width: 490)
+    }
+
+    private func save() {
+        guard let memoryMiB = Int(memory.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            error = "请填写整数内存上限，范围为 512–8192 MiB。"
+            return
+        }
+        let upstream = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if online && !Runtime.isDebianDesktop {
+            guard (try? HTTPProxyEndpoint(upstream)) != nil else {
+                error = "请输入 HTTP 代理主机和端口，例如 http://127.0.0.1:7890。"
+                return
+            }
+        }
+        let spec = SandboxSpec(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                               hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines),
+                               cpus: cpus, memoryMiB: memoryMiB,
+                               online: online,
+                               proxyEndpoint: online ? upstream : nil,
+                               desktopProject: model.items.first(where: { $0.id == id })?.desktopProject)
+        do {
+            try model.save(spec)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

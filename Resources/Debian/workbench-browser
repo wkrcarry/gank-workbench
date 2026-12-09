@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 1 ]
+case "$1" in http://*|https://*) ;; *) exit 1 ;; esac
+exec /usr/bin/chromium --disable-gpu --proxy-server=http://127.0.0.1:17895 -- "$1"

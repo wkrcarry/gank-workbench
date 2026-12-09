@@ -1,0 +1,10 @@
+/dist/
+/.guest-build/
+.ruff_cache/
+__pycache__/
+*.pyc
+.DS_Store
+*.img
+.env
+.env.*
+!.env.example

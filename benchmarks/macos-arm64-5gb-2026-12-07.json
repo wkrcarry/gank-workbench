@@ -1,0 +1,150 @@
+{
+  "test": "macOS Apple Silicon, Linux ARM64 Claude Code lightweight base, fresh install and cold boot",
+  "date": "2026-12-07T23:14:07.837021+08:00",
+  "host_macos": "27.0",
+  "storage_budget_bytes": 5000000000,
+  "maximum_disk_image_logical_bytes": 4875878400,
+  "mounted_apfs_capacity_bytes": 4666122240,
+  "guest": {
+    "distribution": "Alpine Linux 3.25.0 aarch64",
+    "allocated_vcpus": 2,
+    "allocated_ram_bytes": 4294967296,
+    "virtual_network": "loopback only",
+    "claude_code": "2.1.332 official linux-arm64-musl",
+    "claude_sha256": "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246",
+    "tools": [
+      "Git",
+      "Bash",
+      "Python 3",
+      "ripgrep",
+      "tzdata",
+      "CA certificates"
+    ]
+  },
+  "unique_download_payloads": {
+    "boot/vmlinuz-virt": 11067904,
+    "boot/initramfs-virt": 9343180,
+    "media/modloop-virt": 17272832,
+    "seed/alpine-minirootfs.tar.gz": 4043683,
+    "seed/claude.zst": 135006887,
+    "seed/claude-manifest.json": 2101,
+    "alpine_package_indexes_and_apks": 31547938
+  },
+  "total_unique_download_bytes": 208284525,
+  "download_note": "Successful unique payload sizes; excludes HTTP headers, overlapping retries and transfer overhead.",
+  "measurement": {
+    "sample_count": 1511,
+    "sample_interval_seconds": 0.2,
+    "highest_sampled_host_backing_bytes": 809082880,
+    "highest_sampled_mounted_filesystem_used_bytes": 754544640,
+    "with_install_cache": {
+      "guest_virtual_disk_logical_bytes": 2400000000,
+      "guest_disk_host_allocated_bytes": 462733312,
+      "volume_tree_allocated_bytes": 735834112,
+      "host_sparsebundle_allocated_bytes": 808034304,
+      "guest_volume_and_filesystem_used_bytes": 754536448,
+      "fs_available_bytes": 3911585792
+    },
+    "after_cold_start_without_install_cache": {
+      "guest_virtual_disk_logical_bytes": 2400000000,
+      "guest_disk_host_allocated_bytes": 463220736,
+      "volume_tree_allocated_bytes": 528379904,
+      "host_sparsebundle_allocated_bytes": 809082880,
+      "guest_volume_and_filesystem_used_bytes": 547049472,
+      "fs_available_bytes": 4119072768
+    },
+    "scope": "The host backing figure counts physical allocation for the entire sparsebundle including metadata and unreclaimed blocks. Tree size counts allocated blocks, deduplicating hard links. The host OS, developer tools for building the test launcher, swap and unrelated user files are outside the test volume."
+  },
+  "install": {
+    "guest_markers": [
+      "BENCH_BOOT uname=aarch64 kernel=7.3.7-1-virt",
+      "BENCH_SHARE_MOUNTED",
+      "BENCH_BLOCK_SECTORS=4687500",
+      "BENCH_FIRST_COMMIT=e745cecc2bb120f85e70b5663fb51baafb5278ea",
+      "BENCH_PACKAGES=54",
+      "BENCH_CLI_BYTES=373170864",
+      "BENCH_ZONE=+0800 CPU=2 aarch64",
+      "BENCH_SAVED_COMMIT=e745cecc2bb120f85e70b5663fb51baafb5278ea",
+      "BENCH_CLI=2.1.332 (Claude Code)",
+      "BENCH_UID=1000",
+      "BENCH_CHECK_PASS",
+      "BENCH_GUEST_EXIT=0"
+    ],
+    "cli_read_verification": {
+      "cli_exit_ok": true,
+      "cli_flag_error": false,
+      "cli_found": true,
+      "final_receipt": true,
+      "harness_error": false,
+      "isolated_linux_network": true,
+      "messages_received": true,
+      "mock_api": true,
+      "nonce_verified": true,
+      "passed": true,
+      "read_offered": true,
+      "read_requested": true,
+      "read_result_received": true,
+      "real_model": false,
+      "timed_out": false
+    },
+    "rootfs_df_k": "/dev/vda               2234508    446312   1771812  20% /",
+    "hypervisor": [
+      "vzbench: VM started",
+      "vzbench: guest powered off"
+    ]
+  },
+  "cold_start_from_native_app": {
+    "guest_markers": [
+      "BENCH_BOOT uname=aarch64 kernel=7.3.7-1-virt",
+      "BENCH_SHARE_MOUNTED",
+      "BENCH_BLOCK_SECTORS=4687500",
+      "BENCH_ZONE=+0800 CPU=2 aarch64",
+      "BENCH_SAVED_COMMIT=e745cecc2bb120f85e70b5663fb51baafb5278ea",
+      "BENCH_CLI=2.1.332 (Claude Code)",
+      "BENCH_UID=1000",
+      "BENCH_CHECK_PASS",
+      "BENCH_GUEST_EXIT=0"
+    ],
+    "cli_read_verification": {
+      "cli_exit_ok": true,
+      "cli_flag_error": false,
+      "cli_found": true,
+      "final_receipt": true,
+      "harness_error": false,
+      "isolated_linux_network": true,
+      "messages_received": true,
+      "mock_api": true,
+      "nonce_verified": true,
+      "passed": true,
+      "read_offered": true,
+      "read_requested": true,
+      "read_result_received": true,
+      "real_model": false,
+      "timed_out": false
+    },
+    "rootfs_df_k": "/dev/vda               2234508    446316   1771808  20% /",
+    "hypervisor": [
+      "vzbench: VM started",
+      "vzbench: guest powered off"
+    ]
+  },
+  "mac_app_launchservices_result": [
+    "APP_RESULT=PASS",
+    "HOST_EXIT_CODE=0",
+    "HOST_NORMAL_EXIT=1",
+    "OBSERVED_BENCH_GUEST_EXIT_ZERO=1",
+    "OBSERVED_BENCH_CHECK_PASS=1",
+    "LOG=log/cold.log"
+  ],
+  "not_measured": [
+    "Real Anthropic login and model inference (mock provider; real Claude tool call verified by random nonce)",
+    "Downloading a second Claude version and updating",
+    "Larger user projects, extension toolchains, workbench proxy and multiworkspace features",
+    "Windows/WSL disk consumption"
+  ],
+  "sources": [
+    "https://downloads.claude.ai/claude-code-releases/2.1.332/manifest.json",
+    "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/",
+    "https://dl-cdn.alpinelinux.org/alpine/v3.25/"
+  ]
+}

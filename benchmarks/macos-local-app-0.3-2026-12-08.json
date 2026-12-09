@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-08",
+  "version": "0.3.0",
+  "platform": "macOS arm64",
+  "upstream": {
+    "repository": "https://github.com/sweetcornna/Super-Cage",
+    "tag": "v0.1.38",
+    "commit": "16de33bee979943fcb327803849a418ee00540af",
+    "rules": [
+      "internal/exitpolicy/policy.go",
+      "internal/exitpolicy/country.go"
+    ],
+    "upstream_files_verified_byte_for_byte": 7
+  },
+  "storage": {
+    "measurement": "du -sk of signed application bundles; same Linux assets and policy scopes",
+    "prior_swift_policy_bytes": 581238784,
+    "upstream_policy_bytes": 583696384,
+    "difference_bytes": 2457600,
+    "difference_percent": 0.4228,
+    "signed_helper_file_bytes": 2537888
+  },
+  "tested": {
+    "upstream_and_adapter_go_tests": "pass",
+    "five_scopes_and_persistence": "pass",
+    "proxy_fallback_and_measured_ip_match": "pass",
+    "same_zone_city_change_cuts_existing_stream": "pass",
+    "timeout_lease_expiry_and_recovery": "pass",
+    "guest_network_readiness_gate": "pass",
+    "guest_chromium_native_form_and_loopback_callback": "pass",
+    "no_fixture_ca_in_release": "pass",
+    "real_account_login": "not exercised",
+    "network": "local synthetic CONNECT proxies only"
+  }
+}

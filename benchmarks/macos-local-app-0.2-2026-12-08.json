@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-08",
+  "app_version": "0.2.0",
+  "host_architecture": "arm64",
+  "guest": "Alpine Linux aarch64",
+  "claude_code": "2.1.332",
+  "storage": {
+    "unit": "allocated_bytes",
+    "application": 580767744,
+    "offline_guest_after_project_smoke": 449056768,
+    "fresh_online_guest_with_chromium": 1324478464,
+    "measurement": "du -sk for the application, st_blocks * 512 after guest shutdown for disk.img"
+  },
+  "verification": {
+    "timezone": "Controlled HTTPS CONNECT fixture. Offline UTC, online America/New_York. Invalid timezone rejected before boot. A change to America/Chicago revoked forwarding.",
+    "browser": "Real Chromium on Linux. Local synthetic HTTPS form, native macOS keyboard and pixels, guest loopback callback. Slow proxy, closed window and offline behavior tested.",
+    "files": "Source edited after import. Claude Read saw the snapshot. Guest edits survived a cold boot. Two exports created separate directories. Links and credential fixtures excluded.",
+    "upgrade": "Existing guest UID, writable file and workspace retained when booting a temporary disk created by 0.1.0.",
+    "real_account_login": "not exercised",
+    "public_proxy_geolocation": "not exercised",
+    "legacy_http_negative_check": "The 0.2.0 guest shell test invoked curl, which was absent from the image. That negative request alone did not establish that the gate had blocked HTTP. The 0.3.0 regression uses guest Python with a successful random-token control and verifies an existing stream is cut."
+  }
+}

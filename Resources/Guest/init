@@ -1,0 +1,63 @@
+#!/bin/sh
+# Apple VZ, Alpine virt kernel. The disk is formatted only when the runner's
+# explicit new-disk marker is present and blkid identifies no existing format.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s
+die() {
+  echo "[workbench] Boot failed: $*" >/dev/console
+  sync
+  poweroff -f
+  sleep 3600
+}
+trap 'die "initialization interrupted at line $LINENO"' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /seed /modules /newroot
+modprobe virtio_blk
+modprobe virtiofs
+mount -t virtiofs -o ro seed /seed
+modprobe loop
+modprobe squashfs
+mount -t squashfs -o loop,ro /seed/modloop /modules
+mount --bind /modules/modules /usr/lib/modules
+modprobe ext4
+case " $(cat /proc/cmdline) " in
+  *" sandbox.proxy=17895 "*) modprobe vmw_vsock_virtio_transport ;;
+esac
+i=0
+while [ ! -b /dev/vda ]; do
+  i=$((i+1)); [ "$i" -lt 50 ] || die 'persistent disk unavailable'; sleep .1
+done
+disk_info="$(blkid /dev/vda || true)"
+if [ -z "$disk_info" ]; then
+  marker="$(head -c 22 /dev/vda)"
+  [ "$marker" = WORKBENCH-NEW-DISK-v1 ] || die 'Unrecognized disk; refusing to format'
+  echo '[workbench] Preparing a new Linux disk' >/dev/console
+  mkdir -p /bootstrap
+  tar -xzf /seed/rootfs.tgz -C /bootstrap
+  mkdir -p /bootstrap/run/seed
+  mount --bind /seed /bootstrap/run/seed
+  mount --bind /dev /bootstrap/dev
+  chroot /bootstrap /bin/sh -ec '/sbin/apk --force-non-repository --no-network --repositories-file /dev/null add /run/seed/apks/e2fsprogs-*.apk /run/seed/apks/libcom_err-*.apk /run/seed/apks/libuuid-*.apk /run/seed/apks/libblkid-*.apk /run/seed/apks/libeconf-*.apk'
+  chroot /bootstrap /sbin/mke2fs -q -t ext4 -F -m 0 -L WORKBENCH /dev/vda
+  dd if=/dev/zero of=/dev/vda bs=1 count=22 conv=notrunc 2>/dev/null
+  umount /bootstrap/dev
+  umount /bootstrap/run/seed
+else
+  case "$disk_info" in *'LABEL="WORKBENCH"'*) ;; *) die 'Unrecognized filesystem; refusing to format' ;; esac
+fi
+mount -t ext4 /dev/vda /newroot || die 'Cannot mount existing workspace disk'
+if [ ! -e /newroot/etc/workbench-base-v1 ]; then
+  echo '[workbench] Installing the local tools (first launch)' >/dev/console
+  tar -xzf /seed/rootfs.tgz -C /newroot
+fi
+mkdir -p /newroot/run /newroot/run/seed /newroot/proc /newroot/sys /newroot/dev /newroot/run/hostctl
+mount --bind /seed /newroot/run/seed
+mount -t virtiofs -o ro control /newroot/run/hostctl
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /dev /newroot/dev
+# The trusted session and installer scripts are supplied by the application.
+exec switch_root /newroot /bin/sh /run/seed/session.sh

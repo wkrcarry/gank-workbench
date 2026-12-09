@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-08",
+  "host": "Apple Silicon / macOS 27.0",
+  "guest": "Alpine 3.25.0 aarch64",
+  "launch": "macOS Launch Services / app UI / Apple Virtualization.framework",
+  "tested": {
+    "claude": "2.1.332 (Claude Code)",
+    "guest": "Linux aarch64",
+    "nonroot": true,
+    "default_route": false,
+    "mock_model_read": true,
+    "shared_project_write": true,
+    "git_commit_after_cold_boot": "151cdba4093d9882ce7d95feb61a59a2b9b1e962",
+    "disk_allocated_bytes": 448774144,
+    "app_allocated_bytes": 229122048
+  },
+  "native_gui": {
+    "clicked_open_claude": true,
+    "observed_cli_welcome": "Welcome to Claude Code v2.1.332",
+    "typed_in_embedded_terminal": "claude --version",
+    "cli_offline_returns_to_shell": true,
+    "graceful_stop_returns_to_home": true
+  },
+  "network": {
+    "test_upstream": "controlled loopback HTTP CONNECT proxy",
+    "tls_handshake_and_random_response": true,
+    "disconnect_fails_closed": true,
+    "raw_tcp_without_route": true,
+    "official_cli_observed_connect_targets": [
+      "platform.claude.com:443",
+      "api.anthropic.com:443",
+      "raw.githubusercontent.com:443"
+    ],
+    "official_cli_upstream_refused": "ERR_PROXY_TUNNEL; returned to local shell"
+  },
+  "footprint_after_shutdown": {
+    "app_allocated_bytes": 229122048,
+    "default_instance_and_settings_allocated_bytes": 448454656,
+    "method": "du -sk × 1024, current app and Application Support after orderly shutdown; excludes developer build files, OS caches, swap and user-selected host projects; not an upgrade peak"
+  },
+  "not_tested": [
+    "real Anthropic model invocation",
+    "actual American egress",
+    "official browser authorization through the same proxy",
+    "Windows/Linux release or upgrade footprint"
+  ],
+  "app_version": "0.1.0"
+}

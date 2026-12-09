@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Expose the VM's fixed host proxy channel to HTTP-aware guest programs."""
+
+import socket
+import socketserver
+import threading
+
+PORT = 17895
+HOST_CID = 2
+
+
+def copy_stream(source, destination):
+    try:
+        while data := source.recv(65536):
+            destination.sendall(data)
+        destination.shutdown(socket.SHUT_WR)
+    except OSError:
+        for endpoint in (source, destination):
+            try:
+                endpoint.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def relay(left, right):
+    reply = threading.Thread(target=copy_stream, args=(right, left), daemon=True)
+    reply.start()
+    copy_stream(left, right)
+    reply.join()
+
+
+class Session(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as upstream:
+                upstream.settimeout(10)
+                upstream.connect((HOST_CID, PORT))
+                upstream.settimeout(None)
+                relay(self.request, upstream)
+        except OSError:
+            # A missing host endpoint closes this session. There is no alternate route.
+            return
+
+
+class Proxy(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self):
+        self.slots = threading.BoundedSemaphore(32)
+        super().__init__(("127.0.0.1", PORT), Session)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+if __name__ == "__main__":
+    with Proxy() as proxy:
+        proxy.serve_forever()

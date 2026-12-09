@@ -91,8 +91,8 @@ if [[ -n "$desktop_root" ]]; then
     python3 scripts/prepare-guest.py --desktop "$boot_assets" "$desktop_root" "$resources/DesktopLinux"
     plutil -replace CFBundleName -string "$app_name" "$bundle/Contents/Info.plist"
     plutil -replace CFBundleIdentifier -string local.claudesandbox.debian "$bundle/Contents/Info.plist"
-    plutil -replace CFBundleShortVersionString -string 0.6.0 "$bundle/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string 7 "$bundle/Contents/Info.plist"
+    plutil -replace CFBundleShortVersionString -string 0.6.1 "$bundle/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string 8 "$bundle/Contents/Info.plist"
 else
     cp -cR "$boot_assets" "$resources/Linux"
 fi

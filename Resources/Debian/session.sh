@@ -83,22 +83,51 @@ case "$mode" in
 esac
 if [ "$mode" != desktop ]; then sync; printf 'TRANSFER_OK\n' > /dev/hvc1; exit 0; fi
 printf 'DESKTOP_DISPLAY\n' >/dev/hvc1
+share_root=/mnt/host-project
+read_project_name() {
+  # The sentinel preserves trailing newlines in legal filenames.
+  name_with_marker=$(cat "$1" && printf .) || desktop_error '无法读取共享文件夹原名，请重新选择。'
+  project_name=${name_with_marker%.}
+  case "$project_name" in ''|.|..|*/*) desktop_error '共享文件夹原名无效，请重新选择。' ;; esac
+}
+remove_home_link() {
+  # The user may have replaced or moved a previously generated shortcut.
+  if [ -L "$1" ] && [ "$(readlink -n -- "$1" && printf .)" = "$2." ]; then
+    as_user rm -- "$1"
+  fi
+}
+if [ -f "$selection/home-name" ]; then
+  read_project_name "$selection/home-name"
+  remove_home_link "$sandbox_home/$project_name" "$share_root/$project_name"
+  rm "$selection/home-name"
+fi
+# Old bookmarks at this path must keep pointing to the sandbox's local project.
+ln -snfT "$project" "$selection/active"
 if [ -n "$shared_project" ]; then
-  project=/run/workbench-project
-  mkdir "$project"
+  read_project_name /run/hostctl/project-name
+  project="$share_root/$project_name"
+  mkdir -p "$share_root"
+  mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$share_root"
+  mkdir -- "$project" || desktop_error 'Debian 无法使用所选文件夹原名创建挂载目录。'
   mount -t virtiofs -o rw,nodev,nosuid project "$project" ||
     desktop_error '无法挂载授权的项目目录。请确认文件夹仍可访问，再打开 Claude。'
   # VirtioFS can present host-owned files as UID 0. Trust only the project the
   # user granted, for this session, without writing to either Git config file.
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$project"
-  if [ -e "$sandbox_home/项目" ] || [ -L "$sandbox_home/项目" ]; then
-    [ "$(readlink "$sandbox_home/项目")" = "$selection/active" ] ||
-      desktop_error 'Debian 的 ~/项目 已被其他文件占用。请先取消共享，在沙盒中移走或重命名该文件，再授权目录。'
-  fi
-fi
-ln -snfT "$project" "$selection/active"
-if [ ! -e "$sandbox_home/项目" ] && [ ! -L "$sandbox_home/项目" ]; then
-  as_user ln -s "$selection/active" "$sandbox_home/项目"
+  remove_home_link "$sandbox_home/项目" "$selection/active"
+  case "$project_name" in
+    .*|workspace|workspace-imports) ;; # Keep guest configuration and local storage private.
+    *)
+      shortcut="$sandbox_home/$project_name"
+      if [ ! -e "$shortcut" ] && [ ! -L "$shortcut" ]; then
+        cp /run/hostctl/project-name "$selection/home-name.tmp"
+        mv -fT "$selection/home-name.tmp" "$selection/home-name"
+        as_user ln -sT -- "$project" "$shortcut"
+      fi
+      ;;
+  esac
+elif [ ! -e "$sandbox_home/项目" ] && [ ! -L "$sandbox_home/项目" ]; then
+  as_user ln -sT -- "$selection/active" "$sandbox_home/项目"
 fi
 
 mkdir -p /dev/pts /dev/shm /tmp /run/dbus

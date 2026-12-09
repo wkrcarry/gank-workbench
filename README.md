@@ -10,7 +10,9 @@
 
 登录浏览器在 Debian 内打开，与 Claude 共用工作区的代理。Mac 工作台随时可以打开来修改设置。Debian 桌面的网络仅通过配置的代理连接。
 
-在工作台选择并授权一个本机项目文件夹，例如 `~/Projects/demo`。在 Claude 的 Code 页打开 Debian 中的 `~/项目`（即 `/home/sandbox/项目`）。两端读写同一份文件，编辑和删除会直接作用于本机原件，包括项目内的隐藏文件。工作台记住这个目录，操作审批可在 Claude 的 Code 页设置。停止沙盒后可以更换项目或取消共享。未授权本机目录时，`~/项目` 使用沙盒自己的工作目录或上次导入的副本。此构建面向 Chat 和 Code。[Claude Desktop 的 Linux 系统要求](https://code.claude.com/docs/en/desktop-linux)
+在工作台选择一个本机项目文件夹，例如 `~/Projects/demo`。在 Claude 的 Code 页打开 Debian 中的 `~/demo`。从 Finder 新增文件后，Debian 可直接读取，Claude 的编辑和删除也会作用于本机原件，包括隐藏文件。操作审批可在 Claude 的 Code 页设置。
+
+工作台会记住所选目录。共享目录始终可以通过 `/mnt/host-project/<文件夹原名>` 打开。如果原名以点开头、属于工作台保留名称，或 Debian 主目录已有同名文件，请使用这条路径。停止沙盒后可更换或取消共享。未授权本机目录时，`~/项目` 仍用于沙盒自己的工作目录或上次导入的副本。此构建面向 Chat 和 Code。[Claude Desktop 的 Linux 系统要求](https://code.claude.com/docs/en/desktop-linux)
 
 每个 Debian 工作区都有独立的 `desktop.img` 稀疏磁盘。文件系统起始约 5 GB，工作区里的「系统盘」显示实际占用的 Mac 空间。运行中可用空间低于 1.5 GiB，或可创建的文件数不足 32,768 个时，文件系统每次最多增加 2 GiB。扩容前会检查 Mac 可用空间并为宿主预留 2 GiB 的增长余量。旧工作区在下次启动时沿用原盘和原有文件。若 Mac 空间不足，腾出空间后会再次尝试。应用包和其他工作区的占用另计。
 

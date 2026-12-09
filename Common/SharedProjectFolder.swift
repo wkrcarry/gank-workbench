@@ -8,6 +8,8 @@ struct SharedProjectFolder: Codable {
     private let volume: String
     private let inode: UInt64
     var identity: String { "\(volume):\(inode)" }
+    var name: String { URL(fileURLWithPath: path).lastPathComponent }
+    var mountPath: String { "/mnt/host-project/" + name }
 
     private struct Failure: LocalizedError {
         let message: String
@@ -49,6 +51,9 @@ struct SharedProjectFolder: Codable {
         guard folder.isFileURL, files.fileExists(atPath: selected.path, isDirectory: &directory),
               directory.boolValue, access(selected.path, R_OK | W_OK | X_OK) == 0 else {
             throw Failure(message: "请选择一个存在且可读写的本机项目文件夹。")
+        }
+        guard selected.lastPathComponent.utf8.count <= 255 else {
+            throw Failure(message: "此文件夹的原名超过 Debian 的 255 字节限制。请缩短文件夹名称后重新选择。")
         }
         let sensitive = [".ssh", ".gnupg", "Library/Keychains"].map { home.appendingPathComponent($0) }
         guard !contains(selected, home), try selected.resourceValues(forKeys: [.isVolumeKey]).isVolume != true,

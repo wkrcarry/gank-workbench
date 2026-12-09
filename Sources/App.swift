@@ -156,7 +156,7 @@ private final class SandboxWorkspace: ObservableObject {
             var updated = spec
             updated.desktopProject = grant
             try self.save(updated)
-            self.report(grant == nil ? "已取消共享本机文件夹。" : "已授权；下次打开 Claude 时可在 ~/项目 中使用。")
+            self.report(grant.map { "已授权「\($0.name)」，下次打开 Claude 时生效。" } ?? "已取消共享本机文件夹。")
         })
     }
 
@@ -426,7 +426,9 @@ private struct DesktopSettingsView: View {
             Text("本机项目").font(.headline)
             if let project = spec.desktopProject {
                 Text(project.path).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                Text("Debian 路径  ~/项目   ·   可读写，编辑确认在 Claude 中设置")
+                Text("Debian 路径  \(project.mountPath)")
+                    .font(.callout).textSelection(.enabled)
+                Text("主目录名称可用时，也可从 ~/\(project.name) 打开。编辑确认由 Claude 管理。")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("尚未共享本机文件夹").foregroundStyle(.secondary)

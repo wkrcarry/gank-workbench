@@ -72,7 +72,8 @@ expected_bytes = case["expected_capacity"]
 assert old_blocks * before.f_frsize == case["initial_capacity"]
 expected_blocks = expected_bytes // before.f_frsize
 with tempfile.TemporaryFile(dir="/var/tmp") as pressure:
-    os.posix_fallocate(pressure.fileno(), 0, max(1, before.f_bavail * before.f_frsize - (1 << 30)))
+    if expected_blocks > old_blocks:
+        os.posix_fallocate(pressure.fileno(), 0, max(1, before.f_bavail * before.f_frsize - (1 << 30)))
     allocated = os.statvfs("/")
     for _ in range(30):
         after = os.statvfs("/")
@@ -279,8 +280,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="claude-debian-smoke-") as name:
         scratch = Path(name).resolve()
         assets = test_assets(source, scratch, bool(args.screenshot))
-        state, project, destination = (scratch / leaf for leaf in ("state", "project", "exports"))
+        state, project, destination = (scratch / leaf for leaf in ("state", "客户 项目 [$demo]", "exports"))
+        colliding = scratch / "工作草稿"
         project.mkdir(mode=0o700)
+        colliding.mkdir(mode=0o700)
         destination.mkdir()
         nonce = secrets.token_hex(12)
         (project / "readme.txt").write_text(nonce)
@@ -294,16 +297,22 @@ def main():
         assert not (state / "desktop.img").exists(), "VM disk created before proxy preflight"
 
         checked([shipped_runner, "import", *common, "--source", project], 300)
-        (project / "readme.txt").write_text("host-only change")
         outside = scratch / "outside.txt"
         outside.write_text(secrets.token_hex(12))
-        (project / "outside-relative").symlink_to("../outside.txt")
-        (project / "outside-absolute").symlink_to(outside)
-        (project / "delete-me.txt").touch()
+        for folder in (project, colliding):
+            (folder / "readme.txt").write_text("host-only change: " + folder.name)
+            (folder / "outside-relative").symlink_to("../outside.txt")
+            (folder / "outside-absolute").symlink_to(outside)
+            (folder / "delete-me.txt").touch()
         shot = scratch / "guest.png" if args.screenshot else None
         config = assets / "seed/share-test.json"
-        config.write_text(json.dumps({"shared": True, "legacy": nonce,
-                                     "initial_capacity": 1_220_703 * 4096, "expected_capacity": 6 << 30}))
+
+        def set_case(name, initial, expected):
+            config.write_text(json.dumps({"name": name, "legacy": nonce, "first_name": project.name,
+                                          "collision_name": colliding.name, "initial_capacity": initial,
+                                          "expected_capacity": expected}))
+
+        set_case(project.name, 1_220_703 * 4096, 6 << 30)
         with local_proxy(scratch) as (endpoint, env, _, reached_proxy):
             online = [*common, "--proxy", endpoint]
             invalid = assert_not_started(runner, [*online, "--project", state], 20, env)
@@ -319,12 +328,14 @@ def main():
             trust_test_proxy(assets, scratch / "cert/geo.pem")
             version, window, uid, https_handler, claude_handler, shared_growth = desktop(
                 runner, state, [*online, "--project", project], shot, env, project)
-            assert (project / "readme.txt").read_text() == "guest changed existing file"
-            assert (project / "from-guest.txt").read_text() == nonce
-            assert not (project / "delete-me.txt").exists()
             assert reached_proxy.wait(10), "Claude did not use the local proxy"
-            config.write_text(json.dumps({"shared": False, "legacy": nonce,
-                                         "initial_capacity": 6 << 30, "expected_capacity": 8 << 30}))
+            set_case(colliding.name, 6 << 30, 6 << 30)
+            desktop(runner, state, [*online, "--project", colliding], None, env, colliding)
+            for folder in (project, colliding):
+                assert (folder / "readme.txt").read_text() == "guest changed existing file"
+                assert (folder / "from-guest.txt").read_text() == nonce
+                assert not (folder / "delete-me.txt").exists()
+            set_case(None, 6 << 30, 8 << 30)
             *_, revoked_growth = desktop(runner, state, online, None, env)
         export = Path(checked([runner, "export", *common, "--destination", destination], 240).splitlines()[-1])
         assert export.parent.samefile(destination), (export, destination)
@@ -340,6 +351,8 @@ def main():
                           "desktop_uid": uid,
                           "ready": READY.decode(), "project_round_trip": True,
                           "single_folder_read_write": True, "outside_symlinks_blocked": True,
+                          "original_folder_name": project.name, "live_host_addition_visible": True,
+                          "switched_share_removed": True, "name_collision_preserved": True,
                           "share_revoked": True, "proxy_required": True, "guest_proxy_required": True,
                           "disk_growth_deltas_bytes": [shared_growth, revoked_growth],
                           "guest_https_handler": https_handler, "guest_claude_handler": claude_handler,

@@ -334,6 +334,7 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
                       try share(session.control, tag: "control", readOnly: true)]
         if let selectedProject {
             let directory = try selectedProject.resolved(excluding: protectedDirectories)
+            try Data(selectedProject.name.utf8).write(to: session.control.appendingPathComponent("project-name"), options: .atomic)
             shares.append(try share(directory, tag: "project", readOnly: false))
             command += " sandbox.project=shared"
         }

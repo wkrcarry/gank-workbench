@@ -29,7 +29,7 @@ private struct Arguments {
         switch action {
         case "run":
             accepted = ["--assets", "--state", "--cpus", "--memory-mib", "--hostname",
-                        "--mode", "--proxy", "--project", "--project-id"]
+                        "--mode", "--proxy", "--project", "--project-id", "--clipboard"]
         case "import": accepted = ["--assets", "--state", "--source", "--cpus", "--memory-mib", "--mode"]
         case "export": accepted = ["--assets", "--state", "--destination", "--cpus", "--memory-mib", "--mode"]
         case "exit-status": accepted = ["--state", "--proxy"]
@@ -69,6 +69,7 @@ private final class Session {
     let active: URL
     private var lockFD: Int32 = -1
     private var ownsLock = false
+    private var publishedControl = false
 
     init(state: URL) throws {
         self.state = state
@@ -82,13 +83,24 @@ private final class Session {
         }
         ownsLock = true
         try ProjectTransfer.clearInterrupted(in: state)
+        // A killed runner may leave the last session's dropped files on the Mac.
+        if let name = try? String(contentsOf: active, encoding: .utf8),
+           name.hasPrefix("control-"), UUID(uuidString: String(name.dropFirst(8))) != nil {
+            let previous = state.appendingPathComponent(name, isDirectory: true)
+            var info = stat()
+            if lstat(previous.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() {
+                let drops = previous.appendingPathComponent("drops", isDirectory: true)
+                if lstat(drops.path, &info) == 0 { try files.removeItem(at: drops) }
+            }
+        }
         try files.createDirectory(at: control, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try Data(control.lastPathComponent.utf8).write(to: active, options: .atomic)
+        publishedControl = true
     }
 
     deinit {
         if ownsLock {
-            try? files.removeItem(at: active)
+            if publishedControl { try? files.removeItem(at: active) }
             try? files.removeItem(at: control)
         }
         if lockFD >= 0 { close(lockFD) }
@@ -249,6 +261,8 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
     private let exitGuard: ExitGuard?
     private var statusBuffer = Data()
     private let isDesktop: Bool
+    private let clipboardEnabled: Bool
+    private let clipboardSharing = ClipboardSharing()
     private var desktopWindow: DesktopWindow?
     private var desktopFailed = false
     private var reportedReady = false
@@ -264,6 +278,10 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
         let settings = arguments.options
         let mode = arguments.action == "run" ? (settings["--mode"] ?? "shell") : arguments.action
         isDesktop = mode == "desktop"
+        if let value = settings["--clipboard"], !isDesktop || !["on", "off"].contains(value) {
+            throw RunnerError("--clipboard 仅适用于 Debian 桌面，可选值为 on 或 off。")
+        }
+        clipboardEnabled = isDesktop && settings["--clipboard"] != "off"
         if arguments.action != "run", let diskMode = settings["--mode"], diskMode != "desktop" {
             throw RunnerError("项目传输的 --mode 只能指定 desktop")
         }
@@ -343,6 +361,12 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
             command += " sandbox.proxy=17895"
         }
         if isDesktop {
+            try files.createDirectory(at: session.control.appendingPathComponent("drops", isDirectory: true),
+                                      withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+            if clipboardEnabled {
+                clipboardSharing.configure(config)
+                command += " sandbox.clipboard=1"
+            }
             let display = VZVirtioGraphicsDeviceConfiguration()
             display.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: 1280, heightInPixels: 800)]
             config.graphicsDevices = [display]
@@ -379,6 +403,12 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
             MainActor.assumeIsolated { desktopWindow.finish() }
         } else {
             CFRunLoopStop(CFRunLoopGetMain())
+        }
+    }
+
+    private func updateClipboard(_ focused: Bool) {
+        if clipboardEnabled, vm.state == .running {
+            clipboardSharing.setActive(focused, on: vm)
         }
     }
 
@@ -464,7 +494,9 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
         monitor = timer
         if isDesktop {
             desktopWindow = MainActor.assumeIsolated {
-                DesktopWindow(vm: vm) { [weak self] in self?.requestShutdown() }
+                DesktopWindow(vm: vm, control: session.control, clipboardEnabled: clipboardEnabled, clipboardFocus: { [weak self] focused in
+                    self?.updateClipboard(focused)
+                }) { [weak self] in self?.requestShutdown() }
             }
         } else if transfer == nil {
             terminal = TerminalMode()
@@ -472,6 +504,11 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
         vm.start { [self] result in
             do {
                 try result.get()
+                if clipboardEnabled {
+                    MainActor.assumeIsolated { updateClipboard(desktopWindow?.isClipboardFocused == true) }
+                    // The guest opens the agent only after this initial focus decision.
+                    try Data().write(to: session.control.appendingPathComponent("clipboard-ready"), options: .atomic)
+                }
                 try proxy?.attach(to: vm)
                 if proxy != nil && !isDesktop {
                     let bridge = GuestBrowserBridge(state: session.state)

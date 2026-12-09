@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 import zlib
 
 from smoke_desktop_network import local_proxy, trust_test_proxy
@@ -33,6 +34,8 @@ REPORT = b"QA-REPORT="
 GUEST_PROBE = r"""
 (
 export DISPLAY=:0 XAUTHORITY=/run/workbench.xauth
+# The smoke runner explicitly opts out to keep the Mac system clipboard private.
+test ! -e /dev/virtio-ports/com.redhat.spice.0 && test ! -e /run/workbench-spice || exit 1
 printf 'QA-CLAUDE-PACKAGE=%s\n' "$(dpkg-query -W -f='${Version}' claude-desktop)"
 printf 'QA-HTTPS-HANDLER=%s\n' "$(as_user xdg-mime query default x-scheme-handler/https)"
 printf 'QA-CLAUDE-HANDLER=%s\n' "$(as_user xdg-mime query default x-scheme-handler/claude)"
@@ -290,10 +293,29 @@ def main():
         (project / "readme.txt").chmod(0o600)
         common = ["--mode", "desktop", "--state", state, "--assets", assets,
                   "--cpus", "2", "--memory-mib", "4096"]
-        assert_not_started(shipped_runner, common, 12)
+        run_args = [*common, "--clipboard", "off"]
+        # Recover temporary Finder copies left by a killed runner without
+        # following a link out of the workspace or touching other state files.
+        state.mkdir(mode=0o700)
+        previous = state / ("control-" + str(uuid.uuid4()))
+        (previous / "drops").mkdir(parents=True)
+        (previous / "drops/temporary-copy").write_bytes(b"previous session")
+        (previous / "keep").touch()
+        (state / "active").write_text(previous.name)
+        assert_not_started(shipped_runner, run_args, 12)
+        assert not (previous / "drops").exists() and (previous / "keep").is_file()
+        foreign = scratch / "unrelated"
+        (foreign / "drops").mkdir(parents=True)
+        protected_copy = foreign / "drops/keep"
+        protected_copy.touch()
+        link = state / ("control-" + str(uuid.uuid4()))
+        link.symlink_to(foreign, target_is_directory=True)
+        (state / "active").write_text(link.name)
+        assert_not_started(shipped_runner, run_args, 12)
+        assert protected_copy.is_file()
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
-            assert_not_started(shipped_runner, [*common, "--proxy", f"127.0.0.1:{closed.getsockname()[1]}"], 30)
+            assert_not_started(shipped_runner, [*run_args, "--proxy", f"127.0.0.1:{closed.getsockname()[1]}"], 30)
         assert not (state / "desktop.img").exists(), "VM disk created before proxy preflight"
 
         checked([shipped_runner, "import", *common, "--source", project], 300)
@@ -314,7 +336,7 @@ def main():
 
         set_case(project.name, 1_220_703 * 4096, 6 << 30)
         with local_proxy(scratch) as (endpoint, env, _, reached_proxy):
-            online = [*common, "--proxy", endpoint]
+            online = [*run_args, "--proxy", endpoint]
             invalid = assert_not_started(runner, [*online, "--project", state], 20, env)
             assert "目录".encode() in invalid, invalid[-1500:]
             replaced = assert_not_started(runner, [*online, "--project", project,

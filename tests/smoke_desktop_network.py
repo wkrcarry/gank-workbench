@@ -61,7 +61,7 @@ def exercise(runner, source, root):
     with local_proxy(root) as (endpoint, env, seen, reached_proxy):
         trust_test_proxy(assets, root / "cert/geo.pem")
         with (root / "boot.log").open("w+b") as log:
-            proc = subprocess.Popen([runner, "--mode", "desktop", "--state", state, "--assets", assets,
+            proc = subprocess.Popen([runner, "--mode", "desktop", "--clipboard", "off", "--state", state, "--assets", assets,
                                      "--memory-mib", "4096", "--proxy", endpoint],
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
             try:

@@ -63,6 +63,7 @@ enum Runtime {
         var args = ["--assets", try assets().path, "--state", instance.path, "--cpus", String(spec.cpus),
                     "--memory-mib", String(spec.memoryMiB), "--hostname", spec.hostname,
                     "--mode", mode.rawValue]
+        if mode == .desktop { args += ["--clipboard", spec.clipboardEnabled ? "on" : "off"] }
         if mode == .desktop, let project = spec.desktopProject {
             let folder = try project.resolved(excluding: [root, Bundle.main.bundleURL])
             args += ["--project", folder.path, "--project-id", project.identity]

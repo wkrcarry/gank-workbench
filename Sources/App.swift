@@ -473,6 +473,7 @@ private struct SandboxEditor: View {
     @State private var memory: String
     @State private var endpoint: String
     @State private var online: Bool
+    @State private var clipboardEnabled: Bool
     @State private var error = ""
 
     init(model: SandboxWorkspace, existing: SandboxSpec?) {
@@ -486,6 +487,7 @@ private struct SandboxEditor: View {
         _memory = State(initialValue: String(existing?.memoryMiB ?? 4096))
         _online = State(initialValue: existing?.online == true && existing?.proxyEndpoint?.isEmpty == false)
         _endpoint = State(initialValue: existing?.proxyEndpoint ?? "")
+        _clipboardEnabled = State(initialValue: existing?.clipboardEnabled ?? true)
     }
 
     var body: some View {
@@ -497,7 +499,12 @@ private struct SandboxEditor: View {
                 GridRow { Text("时区"); Text(Runtime.isDebianDesktop || online ? "自动跟随代理出口" : "UTC") }
                 GridRow { Text("CPU 上限"); Stepper("\(cpus) 核", value: $cpus, in: 1...8) }
                 GridRow { Text("内存上限"); TextField("512–8192 MiB", text: $memory) }
-                if !Runtime.isDebianDesktop {
+                if Runtime.isDebianDesktop {
+                    GridRow {
+                        Text("剪贴板")
+                        Toggle("同步 Mac 的文字和图片", isOn: $clipboardEnabled)
+                    }
+                } else {
                     GridRow {
                         Text("网络")
                         Picker("网络", selection: $online) {
@@ -541,12 +548,14 @@ private struct SandboxEditor: View {
                 return
             }
         }
+        let current = model.items.first { $0.id == id }
         let spec = SandboxSpec(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                                hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines),
                                cpus: cpus, memoryMiB: memoryMiB,
                                online: online,
                                proxyEndpoint: online ? upstream : nil,
-                               desktopProject: model.items.first(where: { $0.id == id })?.desktopProject)
+                               desktopProject: current?.desktopProject,
+                               shareClipboard: Runtime.isDebianDesktop ? clipboardEnabled : current?.shareClipboard)
         do {
             try model.save(spec)
             dismiss()

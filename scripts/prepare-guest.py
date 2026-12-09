@@ -41,15 +41,13 @@ def fetch(job):
     dest, url, digest = job
     if dest.is_file() and sha256(dest) == digest:
         return
-    with tempfile.NamedTemporaryFile(dir=dest.parent) as download:
+    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+        download = Path(scratch) / dest.name
         subprocess.run(["/usr/bin/curl", "-fLsS", "--retry", "3", "--connect-timeout", "15",
-                        "--max-time", "360", url, "-o", download.name], check=True)
-        if sha256(Path(download.name)) != digest:
+                        "--max-time", "360", url, "-o", download], check=True)
+        if sha256(download) != digest:
             raise ValueError(f"Checksum mismatch for {dest.name} from {url}")
-        # Copy from a verified temporary file, then atomically replace the old cache entry.
-        tmp = dest.with_suffix(dest.suffix + ".verified")
-        shutil.copyfile(download.name, tmp)
-        tmp.replace(dest)
+        download.replace(dest)
 
 
 def cpio_entry(name, data, mode, ino):
@@ -120,6 +118,18 @@ def package_desktop(linux, rootfs, output):
     seed = output / "seed"
     apks = seed / "apks"
     apks.mkdir(parents=True)
+    # Keep the original Debian package (including its license) in the read-only
+    # seed. Existing desktops can use it without altering their persistent root.
+    agent = "spice-vdagent_0.22.1-4.1+deb13u1_arm64.deb"
+    cache = BUILD / "clipboard"
+    cache.mkdir(parents=True, exist_ok=True)
+    package = cache / "spice-vdagent.deb"
+    digest = "262de60f4aca3ee00d748f85e6f46d3f1dbf97b27c70843998a58fb27004a745"
+    try:
+        fetch((package, f"https://deb.debian.org/debian/pool/main/s/spice-vdagent/{agent}", digest))
+    except subprocess.CalledProcessError:
+        fetch((package, "https://snapshot.debian.org/file/bc8718446cc73ba71128b33d885e798c6a25a0b4", digest))
+    shutil.copyfile(package, seed / package.name)
     subprocess.run(["cp", "-c", linux / "vmlinuz", output], check=True)
     with (linux / "initramfs").open("rb") as base, (output / "initramfs").open("wb") as image:
         shutil.copyfileobj(base, image)
@@ -137,6 +147,14 @@ def package_desktop(linux, rootfs, output):
             shutil.copyfile(script, dest)
             dest.chmod(0o755 if script.stat().st_mode & stat.S_IXUSR else 0o644)
     subprocess.run(["cp", "-c", rootfs, seed / "debian-rootfs.tgz"], check=True)
+    # Pure Python X11 drag-and-drop dependencies, used from the read-only seed on existing disks too.
+    cache = BUILD / "drop-wheels"
+    cache.mkdir(parents=True, exist_ok=True)
+    for line in (ROOT / "scripts/desktop-drop-wheels.lock").read_text().splitlines():
+        digest, url = line.split()
+        wheel = cache / url.rsplit("/", 1)[1]
+        fetch((wheel, url, digest))
+        shutil.copyfile(wheel, seed / wheel.name)
 
 
 if __name__ == "__main__":

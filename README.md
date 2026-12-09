@@ -10,6 +10,10 @@
 
 登录浏览器在 Debian 内打开，与 Claude 共用工作区的代理。Mac 工作台随时可以打开来修改设置。Debian 桌面的网络仅通过配置的代理连接。
 
+打开 Debian 后，默认可以和 Mac 双向复制文字和图片。在 Mac 用 ⌘C 和 ⌘V，在 Debian 用 Ctrl+C 和 Ctrl+V。只有位于前台的 Debian 窗口会同步剪贴板。窗口标题栏可以临时暂停同步，也可以在工作区的「编辑设置」中关闭，工作台会记住选择。
+
+可从 Finder 把普通文件直接拖到 Claude 的附件输入区。工作台只传所选文件的副本，每批最多 16 个文件、合计 100 MiB。如果窗口没有接收拖放，在 Claude 的附件选择器中按 Ctrl+L，输入 `/run/gank-inbox/latest/` 即可找到最近一批文件。关机后会清理这些临时副本。
+
 在工作台选择一个本机项目文件夹，例如 `~/Projects/demo`。在 Claude 的 Code 页打开 Debian 中的 `~/demo`。从 Finder 新增文件后，Debian 可直接读取，Claude 的编辑和删除也会作用于本机原件，包括隐藏文件。操作审批可在 Claude 的 Code 页设置。
 
 工作台会记住所选目录。共享目录始终可以通过 `/mnt/host-project/<文件夹原名>` 打开。如果原名以点开头、属于工作台保留名称，或 Debian 主目录已有同名文件，请使用这条路径。停止沙盒后可更换或取消共享。未授权本机目录时，`~/项目` 仍用于沙盒自己的工作目录或上次导入的副本。此构建面向 Chat 和 Code。[Claude Desktop 的 Linux 系统要求](https://code.claude.com/docs/en/desktop-linux)

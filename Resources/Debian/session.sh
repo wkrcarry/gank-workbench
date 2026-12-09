@@ -26,13 +26,14 @@ desktop_error() {
   exit 1
 }
 (while [ ! -f /run/hostctl/poweroff ]; do sleep 1; done; kill -TERM 1) &
-mode= host=workbench zone=UTC online= shared_project=
+mode= host=workbench zone=UTC online= shared_project= clipboard=
 for arg in $(cat /proc/cmdline); do
   case "$arg" in
     sandbox.mode=*) mode=${arg#*=} ;;
     sandbox.hostname=*) host=${arg#*=} ;;
     sandbox.timezone=*) zone=${arg#*=} ;;
     sandbox.project=shared) shared_project=1 ;;
+    sandbox.clipboard=1) clipboard=1 ;;
     sandbox.proxy=17895) online=1 ;;
   esac
 done
@@ -144,6 +145,23 @@ if [ ! -s /etc/machine-id ]; then dbus-uuidgen > /etc/machine-id; fi
 udevadm trigger --type=subsystems --action=add
 udevadm trigger --type=devices --action=add
 udevadm settle --timeout=20
+if [ -n "$clipboard" ]; then
+  # Openbox here is a single, non-logind session. Both the daemon and agent
+  # run as the desktop user; this port carries clipboard data, never mouse input.
+  port=/dev/virtio-ports/com.redhat.spice.0
+  [ -c "$port" ] || desktop_error '未找到剪贴板设备，请关闭该工作区的剪贴板共享后重试。'
+  chmod 0600 "$port"
+  # The Mac runner publishes this only after applying the window's initial
+  # focus to the live port. Only then may the guest user open the device.
+  i=0
+  until [ -f /run/hostctl/clipboard-ready ]; do
+    [ "$i" -lt 100 ] || desktop_error 'Mac 未能就绪剪贴板通道。请重新打开工作区。'
+    i=$((i + 1)); sleep .1
+  done
+  chown "$uid:$gid" "$port"
+  dpkg-deb -x /run/seed/spice-vdagent.deb /run/workbench-spice
+  export WORKBENCH_SPICE=/run/workbench-spice/usr
+fi
 dbus-daemon --system --fork
 ip link set lo up
 for link in /sys/class/net/*; do
@@ -182,6 +200,26 @@ if ! as_user python3 /run/seed/check-desktop-proxy.py; then
   desktop_error 'Debian 内的代理连接失败，Claude 未启动。请检查代理后重试。'
 fi
 printf 'DESKTOP_CLIENT\n' >/dev/hvc1
+if [ -d /run/hostctl/drops ]; then
+  mkdir /run/workbench-drops /run/gank-inbox
+  mount --bind /run/hostctl/drops /run/workbench-drops
+  mount -t tmpfs -o "size=512M,mode=0700,uid=$uid,gid=$gid,nodev,nosuid,noexec" tmpfs /run/gank-inbox
+  # Only create this public shortcut on the fresh mount. Never replace a guest user's file at "latest".
+  ln -sT /run/gank-latest-drop /run/gank-inbox/latest
+  # Only the privileged relay writes to the VM lifecycle port. The X11 helper is an ordinary guest user.
+  (as_user python3 /run/seed/desktop-drop.py | while read -r batch result extra; do
+    case "$result" in ACCEPTED|SAVED|FAILED) ;; *) continue ;; esac
+    case "$batch" in ''|*[!0-9a-f-]*) continue ;; esac
+    if [ "${#batch}" = 36 ] && [ -z "$extra" ]; then
+      if [ "$result" != FAILED ]; then
+        # Both selector paths are in root-owned /run, outside the writable inbox.
+        ln -sT "/run/gank-inbox/$batch" /run/gank-latest-drop.next
+        mv -fT /run/gank-latest-drop.next /run/gank-latest-drop
+      fi
+      printf 'DROP %s %s\n' "$batch" "$result" >/dev/hvc1
+    fi
+  done) &
+fi
 as_user dbus-run-session -- /bin/sh /run/seed/desktop-session.sh &
 desktop=$!
 i=0

@@ -9,6 +9,8 @@ struct SandboxSpec: Codable, Identifiable {
     var online: Bool
     var proxyEndpoint: String?
     var desktopProject: SharedProjectFolder? = nil
+    var shareClipboard: Bool? = nil
+    var clipboardEnabled: Bool { shareClipboard ?? true }
 
     var configuredProxy: String? {
         guard online, let proxyEndpoint else { return nil }

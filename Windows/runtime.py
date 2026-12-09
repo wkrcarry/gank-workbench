@@ -15,7 +15,7 @@ import time
 
 import paramiko
 
-from media import iso
+from media import iso, qemu_acceleration
 from network import Gate, pump
 from store import Lock, ProjectHandle, RUNTIME, grant, workspace
 
@@ -75,7 +75,7 @@ class Session:
         self.desktop_size = None
 
     def channel(self, command):
-        ch = self.transport.open_session(timeout=20)
+        ch = self.transport.open_session(timeout=60)
         ch.exec_command(command)
         return ch
 
@@ -158,12 +158,8 @@ class Session:
         # Keep paths containing QEMU option delimiters out of keyval arguments.
         disk = str(self.disk).replace(",", ",,")
         graphical = self.mode in ("desktop", "claude", "shell") and not self.headless
-        # Nested Windows hosts may expose WHPX but fail to deliver guest interrupts.
-        acceleration = ["-accel", "tcg"]
-        if os.environ.get("WORKBENCH_QEMU_ACCEL") != "tcg":
-            acceleration = ["-accel", "whpx", *acceleration]
         args = [qemu / "qemu-system-x86_64.exe", "-L", qemu / "share",
-                "-name", "Gank Workbench", "-machine", "q35", *acceleration,
+                "-name", "Gank Workbench", "-machine", "q35", *qemu_acceleration(),
                 "-cpu", "max", "-smp", str(self.spec["cpus"]), "-m", str(self.spec["memory"]),
                 "-nic", "none", "-vga", "virtio", "-display", "sdl,window-close=off" if graphical else "none",
                 "-device", "qemu-xhci", "-device", "usb-tablet", "-cdrom", "session.iso",

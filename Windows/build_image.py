@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from media import iso
+from media import iso, qemu_acceleration
 
 HERE = Path(__file__).resolve().parent
 CACHE = HERE.parent / ".guest-build/windows"
@@ -58,7 +58,7 @@ def build(qemu, output, proxy):
         log = CACHE / "image-build.log"
         with log.open("wb") as serial:
             subprocess.run([qemu / "qemu-system-x86_64.exe", "-L", qemu / "share",
-                "-machine", "q35", "-accel", "whpx", "-accel", "tcg", "-smp", "4", "-m", "4096",
+                "-machine", "q35", *qemu_acceleration(), "-smp", "4", "-m", "4096",
                 "-drive", "file=base.qcow2,if=virtio,format=qcow2,discard=unmap", "-cdrom", "seed.iso",
                 "-nic", "user,model=virtio-net-pci", "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot"],
                 cwd=stage, stdout=serial, timeout=7200, check=True)

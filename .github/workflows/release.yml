@@ -133,6 +133,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
     timeout-minutes: 240
+    env:
+      WORKBENCH_QEMU_ACCEL: tcg
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -157,8 +159,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Windows/build.py --qemu $qemu
       - name: Exercise CLI and desktop with a local TLS proxy
-        env:
-          WORKBENCH_QEMU_ACCEL: tcg
         run: python tests/smoke_windows.py --mode all
       - name: Test native desktop integration in an isolated window station
         run: python tests/test_windows_desktop_window.py

@@ -1,7 +1,15 @@
 """Create read-only NoCloud and session media without mounting Windows volumes."""
 import io
+import os
 from pathlib import Path
 import pycdlib
+
+
+def qemu_acceleration():
+    # Nested hosts can expose WHPX but fail to deliver guest interrupts.
+    if os.environ.get("WORKBENCH_QEMU_ACCEL") == "tcg":
+        return ["-accel", "tcg"]
+    return ["-accel", "whpx", "-accel", "tcg"]
 
 
 def iso(output, files, label):

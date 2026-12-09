@@ -8,7 +8,7 @@ Windows 版入口是 `dist/GankWorkbench/GankWorkbench.exe`。选择工作区后
 
 Mac 0.7.1 和 Windows 均支持在前台的 Debian 桌面双向复制文字、图片，以及从 Finder 或资源管理器拖入文件。两端共用 Debian 附件接收程序，每批最多 16 个文件、合计 100 MiB。未被输入区接收的文件可从 `/run/gank-inbox/latest/` 选择。
 
-Mac 和 Windows 从同一份 [Go 出口检测代码](ExitPolicyGo/probe.go) 构建各自的 `exit-policy`。修改 IP 查询、位置服务回退、时区或范围判定后，同一组 Go 测试会在两个系统上运行。工作区设置和系统盘保存在使用它们的设备上。
+Mac 和 Windows 从同一份 [Go 出口检测代码](ExitPolicyGo/probe.go) 构建各自的 `exit-policy`。两端运行同一组 Go 测试，覆盖公网 IP 双来源核对、地理位置和时区一致性检查，以及工作区的出口范围判定。工作区设置和系统盘保存在使用它们的设备上。
 
 仓库使用一个 [GitHub Actions 工作流](.github/workflows/release.yml)。
 
@@ -93,7 +93,7 @@ Mac 每次复查都通过指定代理向 icanhazip 和 ipify 查询公网 IPv4�
 
 需要 Apple Silicon Mac、可用的 Xcode Command Line Tools、Python 3、Go SDK（本次使用 Go 1.26.10）和首次准备 Linux 资源时的互联网连接。可用 `WORKBENCH_GO` 指定本机 Go 可执行文件。最终用户无需安装 Go。
 
-在本目录执行 `./scripts/build.sh`，完成后打开 `dist/本地工作台.app`。当前构建及发布包均使用本机临时签名。xterm.js 6.0.0 的许可证随应用终端资源附带。
+在本目录执行 `./scripts/build.sh`，完成后打开 `dist/本地工作台.app`。本机脚本使用临时签名，正式签名和 Apple 公证可按上文通过 Build macOS 工作流完成。xterm.js 6.0.0 的许可证随应用终端资源附带。
 
 也可用 `open "dist/本地工作台.app" --args --shell` 直接进入默认工作区的 Linux 终端；换为 `--claude` 启动原版 CLI。已经运行的应用请使用窗口里的按钮。
 

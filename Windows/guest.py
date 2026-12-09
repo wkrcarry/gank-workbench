@@ -67,7 +67,9 @@ def setup(config):
             "tmpfs", "/run/gank-inbox")
         Path("/run/gank-inbox/latest").symlink_to("/run/gank-latest-drop")
         if config.get("clipboard"):
-            cmd("dpkg-deb", "-x", MEDIA / "xclip.deb", "/run/workbench-xclip")
+            with tempfile.TemporaryDirectory(dir="/run") as stage:
+                cmd("dpkg-deb", "-x", MEDIA / "xclip.deb", stage)
+                cmd("install", "-m", "0755", Path(stage) / "usr/bin/xclip", "/usr/local/lib/workbench/xclip")
 
 
 def receive_drop():

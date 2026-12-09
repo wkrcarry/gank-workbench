@@ -10,7 +10,7 @@ from Xlib import display
 from Xlib.ext import xfixes
 
 LIMIT = 32 * 1024 * 1024
-XCLIP = ["/run/workbench-xclip/usr/bin/xclip", "-selection", "clipboard"]
+XCLIP = ["/usr/local/lib/workbench/xclip", "-selection", "clipboard"]
 FORMATS = {"text": "UTF8_STRING", "png": "image/png"}
 
 

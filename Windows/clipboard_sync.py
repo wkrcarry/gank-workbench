@@ -78,7 +78,7 @@ class ClipboardChannel:
             self.channel.sendall(f"put {kind} {len(data)}\n".encode() + data)
         header = self.stream.readline(128)
         if not header:
-            detail = self.channel.makefile_stderr("rb").read(1000).decode(errors="replace")
+            detail = self.channel.makefile_stderr("rb").read(8192).decode(errors="replace")
             raise RuntimeError("客机剪贴板助手已退出。" + detail)
         seq, kind, length = header.decode().split()
         length = int(length)

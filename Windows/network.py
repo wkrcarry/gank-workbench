@@ -1,5 +1,7 @@
 """Proxy-only egress checks and expiring guest connection leases."""
 import ctypes
+from email.utils import parsedate_to_datetime
+from ipaddress import IPv4Address
 import json
 import os
 import re
@@ -22,14 +24,37 @@ def endpoint(value):
     return f"http://{host}:{url.port}"
 
 
+class RateLimit(ValueError):
+    def __init__(self, provider, until):
+        self.provider, self.until = provider, until
+        retry = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until))
+        super().__init__(f"{provider} 当前限流，下一次可查询时间为 {retry}。")
+
+    @classmethod
+    def from_reply(cls, reply):
+        value = reply.get("retry_after", "")
+        now = time.time()
+        if value.isascii() and value.isdecimal() and len(value) <= 10 and int(value) <= 0xffffffff:
+            until = now + int(value)
+        else:
+            try:
+                until = parsedate_to_datetime(value).timestamp()
+                time.localtime(until)
+            except (ValueError, OSError, OverflowError, TypeError):
+                until = now + 3600
+        return cls(reply["provider"], until)
+
+
 def helper_reply(helper, request):
     # Up to four consecutive HTTPS calls have independent five-second deadlines.
-    limit = 25 if request["operation"] == "observe" else 5
+    limit = 15 if request["operation"] in ("measure", "locate") else 5
     proc = subprocess.run([helper], input=json.dumps(request).encode(), capture_output=True,
                           creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=limit,
                           env={"SystemRoot": os.environ["SystemRoot"]})
     reply = json.loads(proc.stdout)
     if reply["state"] != "passed":
+        if reply.get("provider"):
+            raise RateLimit.from_reply(reply)
         if reply.get("timed_out") is True:
             raise TimeoutError(reply["message"])
         raise ValueError(reply["message"])
@@ -41,8 +66,43 @@ def policy(helper, sample, scope, anchor=None, operation="validate"):
 
 
 def observe(helper, proxy, scope, anchor=None):
-    reply = helper_reply(helper, dict(operation="observe", proxy=endpoint(proxy), scope=scope, anchor=anchor))
-    return reply["observation"]
+    from store import DATA, Lock, atomic_json
+    request = dict(proxy=endpoint(proxy), scope="any")
+    measured = helper_reply(helper, dict(request, operation="measure"))["observation"]
+    ip = str(IPv4Address(measured["ip"]))
+    folder = DATA / "geo-cache-v1"
+    path = folder / (ip + ".json")
+    deadline = time.monotonic() + 12
+    while True:
+        try:
+            lock = Lock(folder / (ip + ".lock"))
+            break
+        except ValueError:
+            if time.monotonic() >= deadline:
+                raise ValueError("等待同一出口的位置检测超时。") from None
+            time.sleep(.1)
+    try:
+        try:
+            entry = json.loads(path.read_text(encoding="utf8"))
+        except (FileNotFoundError, UnicodeError, ValueError):
+            entry = {}
+        if not isinstance(entry, dict):
+            entry = {}
+        now = time.time()
+        if isinstance(entry.get("until"), (int, float)) and entry["until"] > now:
+            raise RateLimit(entry["provider"], entry["until"])
+        sample = entry.get("location")
+        if not (isinstance(sample, dict) and sample.get("ip") == ip
+                and isinstance(entry.get("observed"), (int, float)) and 0 <= now - entry["observed"] < 900):
+            try:
+                sample = helper_reply(helper, dict(request, operation="locate", observation=measured))["observation"]
+            except RateLimit as error:
+                atomic_json(path, dict(provider=error.provider, until=error.until))
+                raise
+            atomic_json(path, dict(observed=time.time(), location=sample))
+    finally:
+        lock.close()
+    return helper_reply(helper, dict(operation="validate", scope=scope, observation=sample, anchor=anchor))["observation"]
 
 
 def pump(reader, writer):

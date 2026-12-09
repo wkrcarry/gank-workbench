@@ -1,5 +1,6 @@
 """Windows host regressions. Build the two helpers before running this file."""
 import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -105,6 +106,35 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(gate.expiry, 0)
             finally:
                 gate.close()
+
+    def test_recheck_measures_ip_and_reuses_only_fresh_location(self):
+        from geo_fixture import GeoFixture
+        from smoke_windows import fixture_proxy
+        from network import observe, RateLimit
+        from store import atomic_json
+        with tempfile.TemporaryDirectory() as tmp, patch("store.DATA", Path(tmp)):
+            root = Path(tmp)
+            geo = GeoFixture(root / "cert")
+            helper = RUNTIME / "exit-policy.exe"
+            with fixture_proxy(root, geo) as proxy:
+                sample = observe(helper, proxy, "fixed")
+                geo.requests.clear()
+                self.assertEqual(observe(helper, proxy, "fixed", sample), sample)
+                self.assertEqual(geo.requests, [geo.primary, geo.secondary])
+                geo.echo_overrides[geo.secondary] = "8.8.8.8"
+                with self.assertRaises(ValueError):
+                    observe(helper, proxy, "fixed", sample)
+                geo.echo_overrides.clear()
+                path = root / "geo-cache-v1" / (sample["ip"] + ".json")
+                atomic_json(path, dict(json.loads(path.read_text(encoding="utf8")), observed=0))
+                geo.retry_after["ipwho.is"] = "60"
+                with self.assertRaises(RateLimit):
+                    observe(helper, proxy, "fixed", sample)
+                geo.retry_after.clear()
+                geo.requests.clear()
+                with self.assertRaises(RateLimit):
+                    observe(helper, proxy, "fixed", sample)
+                self.assertEqual(geo.requests, [geo.primary, geo.secondary])
 
     def test_live_project_helper(self):
         # Exercise the same SFTP operations SSHFS sends over the guest channel.

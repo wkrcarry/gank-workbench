@@ -22,13 +22,13 @@ from smoke_desktop_network import local_proxy
 
 
 @contextmanager
-def fixture_proxy(root):
-    with local_proxy(root) as (address, _, _, _):
+def fixture_proxy(root, fixture=None):
+    with local_proxy(root, fixture) as (address, _, _, _):
         pem = (root / "cert/geo.pem").read_bytes()
         invoke, write_iso = network.helper_reply, runtime.iso
 
         def test_request(helper, request):
-            if request["operation"] == "observe":
+            if request["operation"] in ("measure", "locate"):
                 request = dict(request, fixture={"ca": pem.decode("ascii")})
             return invoke(helper, request)
 
@@ -199,7 +199,7 @@ def clipboard_checks(vm):
     host = Host()
     focused = True
     sync = ClipboardSync(vm, host, lambda: 1 if focused else None)
-    xclip = "runuser -u sandbox -- env DISPLAY=:0 /run/workbench-xclip/usr/bin/xclip -selection clipboard"
+    xclip = "runuser -u sandbox -- env DISPLAY=:0 /usr/local/lib/workbench/xclip -selection clipboard"
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7ioAAAAASUVORK5CYII=")
     with vm.channel("runuser -u sandbox -- env DISPLAY=:0 python3 /run/workbench/guest-clipboard.py") as ch:
         guest = ClipboardChannel(ch)
@@ -207,12 +207,7 @@ def clipboard_checks(vm):
                                            ("png", "image/png", png, png)):
             host.value = (kind, initial)
             host.seq += 1
-            try:
-                sync.tick(guest)
-            except Exception:
-                if ch.closed or ch.exit_status_ready():
-                    vm.status(ch)
-                raise
+            sync.tick(guest)
             assert vm.command(f"{xclip} -o -t {fmt}") == initial
             vm.command(f"echo {base64.b64encode(changed).decode()} | base64 -d | {xclip} -i -t {fmt} >/dev/null 2>&1")
             focused = False

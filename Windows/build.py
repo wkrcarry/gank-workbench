@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from importlib.util import find_spec
 
 from build_image import build, download
 
@@ -52,7 +53,9 @@ def package(qemu, go):
     STAGE.mkdir(parents=True, exist_ok=True)
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed", "--name", "GankWorkbench",
             "--specpath", STAGE, "--distpath", STAGE / "dist", "--workpath", STAGE / "work", "--paths", ROOT / "Resources/Guest"]
-    args += ["--collect-data", "tkinterdnd2"]
+    tkdnd = Path(find_spec("tkinterdnd2").origin).parent / "tkdnd"
+    for folder in ("win-x64", "win-x64-tcl9"):
+        args += ["--add-data", f"{tkdnd / folder};tkinterdnd2/tkdnd/{folder}"]
     for name in ("launch.sh", "session.sh", "browser.sh", "guest.py", "guest-clipboard.py"):
         args += ["--add-data", f"{HERE / name};."]
     for name in ("Guest/terminal.sh", "Guest/project_transfer.py", "Debian/check-desktop-exit.py", "Debian/workbench-browser.desktop",

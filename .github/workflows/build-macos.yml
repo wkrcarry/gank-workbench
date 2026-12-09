@@ -2,6 +2,11 @@ name: Build macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      signed_release:
+        description: '使用 Minifold Developer ID 签名并提交 Apple 公证（仅 main）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,8 +14,18 @@ permissions:
 jobs:
   desktop:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.signed_release && 90 || 30 }}
+    environment: ${{ inputs.signed_release && 'macos-release' || 'macos-test' }}
+    env:
+      PACKAGE_NAME: ${{ inputs.signed_release && 'Gank-macOS-arm64-notarized' || 'Gank-macOS-arm64' }}
     steps:
+      - name: Check release configuration
+        if: inputs.signed_release
+        env:
+          CREDENTIALS_READY: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo "::error::请从 main 发布正式包"; exit 1; }
+          test "$CREDENTIALS_READY" = true || { echo "::error::请在 macos-release 配置 CSC_LINK、CSC_KEY_PASSWORD、APPLE_ID、APPLE_PASSWORD"; exit 1; }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -36,20 +51,34 @@ jobs:
           echo "d4185eac20fd204a1703b449735f76268c2395c3f4ebc705dccb77a8993ab1f0  $asset" | shasum -a 256 --check
           mkdir -p "$GITHUB_WORKSPACE/.guest-build"
           tar -xf "$asset" -C "$GITHUB_WORKSPACE/.guest-build"
-      - name: Compile and package the desktop app
+      - name: Compile the desktop app
         env:
           WORKBENCH_DESKTOP_BOOT_ASSETS: ${{ github.workspace }}/.guest-build/desktop-boot
         run: |
           ./scripts/build.sh --desktop .guest-build/debian/debian-rootfs.tgz
+      - name: Sign with Minifold Developer ID and notarize
+        if: inputs.signed_release
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: 5362N878N7
+        run: ./scripts/sign-macos-release.sh 'dist/Gank 工作台.app' 'signed/Gank 工作台.app'
+      - name: Package the verified app
+        env:
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+        run: |
           app='dist/Gank 工作台.app'
+          if [[ "$SIGNED_RELEASE" == true ]]; then app='signed/Gank 工作台.app'; fi
           codesign --verify --deep --strict "$app"
           mkdir -p output
-          ditto -c -k --keepParent --sequesterRsrc "$app" output/Gank-macOS-arm64.zip
-          (cd output && shasum -a 256 Gank-macOS-arm64.zip > Gank-macOS-arm64.zip.sha256)
+          ditto -c -k --keepParent --sequesterRsrc "$app" "output/$PACKAGE_NAME.zip"
+          (cd output && shasum -a 256 "$PACKAGE_NAME.zip" > "$PACKAGE_NAME.zip.sha256")
       - name: Upload application and checksum
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Gank-macOS-arm64
+          name: ${{ env.PACKAGE_NAME }}
           path: output/
           compression-level: 0
           retention-days: 7

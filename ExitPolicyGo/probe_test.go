@@ -78,6 +78,18 @@ func TestProbeUsesOnlyConfiguredProxy(t *testing.T) {
 	}
 }
 
+func TestFetchIdentifiesWorkbench(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "Gank-Workbench" {
+			http.Error(w, "unidentified client", http.StatusForbidden)
+		}
+	}))
+	defer s.Close()
+	if _, err := fetch(s.Client(), s.URL); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFetchRejectsOversizeBody(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(strings.Repeat("x", 32769))) }))
 	defer s.Close()

@@ -60,7 +60,13 @@ func probe(req request) response {
 }
 
 func fetch(client *http.Client, endpoint string) ([]byte, error) {
-	r, err := client.Get(endpoint)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	// IP.SB asks API clients to identify themselves with their own User-Agent.
+	req.Header.Set("User-Agent", "Gank-Workbench")
+	r, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

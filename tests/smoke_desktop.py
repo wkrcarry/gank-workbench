@@ -15,7 +15,7 @@ import time
 import uuid
 import zlib
 
-from smoke_desktop_network import local_proxy, trust_test_proxy
+from smoke_desktop_network import bind_test_exit, local_proxy, trust_test_proxy
 
 DEFAULT_APP = Path(__file__).resolve().parents[1] / "dist" / "Gank 工作台.app"
 DEFAULT_TEST_RUNNER = DEFAULT_APP.parents[1] / ".guest-build/privacy-qa/vm-runner"
@@ -32,6 +32,7 @@ REPORT = b"QA-REPORT="
 # This runs only inside the disposable VM, after its normal window readiness check.
 # GDK reads the guest's X11 screen; no host window or user profile is accessible.
 GUEST_PROBE = r"""
+echo QA-SHARE-MOUNTED
 (
 export DISPLAY=:0 XAUTHORITY=/run/workbench.xauth
 # The smoke runner explicitly opts out to keep the Mac system clipboard private.
@@ -185,10 +186,9 @@ def desktop(runner, state, args, screenshot, env, project=None):
             deadline = time.monotonic() + 240
             found_ready = False
             while time.monotonic() < deadline:
-                if project and not edit_sent and (project / "from-guest.txt").is_file():
-                    guest_edit = (project / "from-guest.txt").read_text()
+                if project and not edit_sent and b"QA-SHARE-MOUNTED" in output:
                     temp = project / "from-host.tmp"
-                    temp.write_text(guest_edit)
+                    temp.write_text("host live addition: " + project.name)
                     temp.replace(project / "from-host.txt")
                     edit_sent = True
                 if not selector.select(.25):
@@ -320,7 +320,9 @@ def main():
 
         checked([shipped_runner, "import", *common, "--source", project], 300)
         outside = scratch / "outside.txt"
-        outside.write_text(secrets.token_hex(12))
+        outside_content = secrets.token_hex(12)
+        outside.write_text(outside_content)
+        os.link(outside, project / "linked-file.txt")
         for folder in (project, colliding):
             (folder / "readme.txt").write_text("host-only change: " + folder.name)
             (folder / "outside-relative").symlink_to("../outside.txt")
@@ -329,14 +331,16 @@ def main():
         shot = scratch / "guest.png" if args.screenshot else None
         config = assets / "seed/share-test.json"
 
-        def set_case(name, initial, expected):
+        def set_case(name, initial, expected, read_only=False):
             config.write_text(json.dumps({"name": name, "legacy": nonce, "first_name": project.name,
+                                          "read_only": read_only,
                                           "collision_name": colliding.name, "initial_capacity": initial,
                                           "expected_capacity": expected}))
 
-        set_case(project.name, 1_220_703 * 4096, 6 << 30)
+        set_case(project.name, 1_220_703 * 4096, 6 << 30, read_only=True)
         with local_proxy(scratch) as (endpoint, env, _, reached_proxy):
             online = [*run_args, "--proxy", endpoint]
+            bind_test_exit(runner, state, assets, endpoint, env)
             invalid = assert_not_started(runner, [*online, "--project", state], 20, env)
             assert "目录".encode() in invalid, invalid[-1500:]
             replaced = assert_not_started(runner, [*online, "--project", project,
@@ -345,23 +349,27 @@ def main():
             # Host preflight trusts the test CA. The guest initially trusts
             # only Debian's real CA bundle and must stop before launching Claude.
             denied = assert_not_started(runner, online, 150, env)
-            assert "Debian 内的代理连接失败".encode() in denied, denied[-2000:]
+            assert b"[workbench:error]" in denied and b"GUEST_IP " not in denied, denied[-2000:]
             assert not reached_proxy.is_set(), "Claude attempted network before guest preflight passed"
             trust_test_proxy(assets, scratch / "cert/geo.pem")
             version, window, uid, https_handler, claude_handler, shared_growth = desktop(
                 runner, state, [*online, "--project", project], shot, env, project)
             assert reached_proxy.wait(10), "Claude did not use the local proxy"
+            assert (project / "readme.txt").read_text() == "host-only change: " + project.name
+            assert (project / "delete-me.txt").exists() and not (project / "created.txt").exists()
+            assert (project / "linked-file.txt").samefile(outside) and outside.read_text() == outside_content
             set_case(colliding.name, 6 << 30, 6 << 30)
-            desktop(runner, state, [*online, "--project", colliding], None, env, colliding)
-            for folder in (project, colliding):
-                assert (folder / "readme.txt").read_text() == "guest changed existing file"
-                assert (folder / "from-guest.txt").read_text() == nonce
-                assert not (folder / "delete-me.txt").exists()
+            desktop(runner, state, [*online, "--project", colliding, "--project-access", "rw"], None, env, colliding)
+            assert (colliding / "readme.txt").read_text() == "guest changed existing file"
+            assert (colliding / "from-guest.txt").read_text() == nonce
+            assert not (colliding / "delete-me.txt").exists()
             set_case(None, 6 << 30, 8 << 30)
             *_, revoked_growth = desktop(runner, state, online, None, env)
         export = Path(checked([runner, "export", *common, "--destination", destination], 240).splitlines()[-1])
         assert export.parent.samefile(destination), (export, destination)
-        assert (export / "readme.txt").read_text() == nonce, "Legacy project export changed"
+        assert (export / "readme.txt").read_text() == nonce + " · 从副本编辑"
+        assert (export / "副本新增.txt").read_text() == nonce and not (project / "副本新增.txt").exists()
+        assert (project / "readme.txt").read_text() == "host-only change: " + project.name
         assert not (state / "disk.img").exists()
         disk = (state / "desktop.img").stat()
         assert disk.st_size > 5_000_000_000
@@ -372,6 +380,8 @@ def main():
         print(json.dumps({"desktop_package_version": version, "visible_x11_window": window,
                           "desktop_uid": uid,
                           "ready": READY.decode(), "project_round_trip": True,
+                          "working_copy_edits_persisted_and_exported": True,
+                          "default_read_only": True, "outside_hardlink_writes_blocked": True,
                           "single_folder_read_write": True, "outside_symlinks_blocked": True,
                           "original_folder_name": project.name, "live_host_addition_visible": True,
                           "switched_share_removed": True, "name_collision_preserved": True,

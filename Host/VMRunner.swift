@@ -29,13 +29,13 @@ private struct Arguments {
         switch action {
         case "run":
             accepted = ["--assets", "--state", "--cpus", "--memory-mib", "--hostname",
-                        "--mode", "--proxy", "--project", "--project-id", "--clipboard"]
+                        "--mode", "--proxy", "--project", "--project-id", "--project-access", "--clipboard"]
         case "import": accepted = ["--assets", "--state", "--source", "--cpus", "--memory-mib", "--mode"]
         case "export": accepted = ["--assets", "--state", "--destination", "--cpus", "--memory-mib", "--mode"]
-        case "exit-status": accepted = ["--state", "--proxy"]
-        case "exit-set": accepted = ["--state", "--proxy", "--exit-scope"]
-        case "exit-preview": accepted = ["--state", "--proxy", "--assets"]
-        case "exit-bind": accepted = ["--state", "--proxy", "--assets", "--expect-observation"]
+        case "exit-status": accepted = ["--state", "--proxy", "--mode"]
+        case "exit-set": accepted = ["--state", "--proxy", "--exit-scope", "--mode"]
+        case "exit-preview": accepted = ["--state", "--proxy", "--assets", "--mode"]
+        case "exit-bind": accepted = ["--state", "--proxy", "--assets", "--expect-observation", "--mode"]
         case "status", "stop": accepted = ["--state"]
         default: throw RunnerError("未知操作 \(action)")
         }
@@ -57,10 +57,10 @@ private struct Arguments {
 
 private let files = FileManager.default
 
-private func policyStore(_ state: URL) throws -> ExitPolicyStore {
+private func policyStore(_ state: URL, desktop: Bool = false) throws -> ExitPolicyStore {
     guard let binary = Bundle.main.executableURL else { throw RunnerError("无法定位出口规则资源。") }
     let helper = binary.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("exit-policy")
-    return try ExitPolicyStore(state: state, helper: helper)
+    return try ExitPolicyStore(state: state, helper: helper, desktop: desktop)
 }
 
 private final class Session {
@@ -307,9 +307,13 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
                 .first(where: { $0.pathExtension == "app" }) {
             protectedDirectories.append(app)
         }
+        guard let projectAccess = ProjectAccess(rawValue: settings["--project-access"] ?? ProjectAccess.readOnly.rawValue),
+              settings["--project-access"] == nil || settings["--project"] != nil else {
+            throw RunnerError("--project-access 需要 --project，可选值为 ro 或 rw。")
+        }
         let selectedProject = try settings["--project"].map { path in
             guard mode == "desktop", path.hasPrefix("/") else { throw RunnerError("仅 Debian 桌面可以共享本机项目，请指定文件夹的绝对路径。") }
-            return try SharedProjectFolder(URL(fileURLWithPath: path, isDirectory: true), excluding: protectedDirectories)
+            return try SharedProjectFolder(URL(fileURLWithPath: path, isDirectory: true), accessMode: projectAccess, excluding: protectedDirectories)
         }
         if let expectedID = settings["--project-id"], selectedProject?.identity != expectedID {
             throw RunnerError("授权的项目文件夹已改变，请在工作台重新选择。")
@@ -324,8 +328,17 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
         if isDesktop && configuredProxy == nil {
             throw RunnerError("请先在 Gank 工作台配置 HTTP 代理，再打开 Claude 桌面版。")
         }
+        if isDesktop && !files.isReadableFile(atPath: assets.appendingPathComponent("seed/check-desktop-exit.py").path) {
+            throw RunnerError("桌面启动资源缺少 Debian 出口 IP 校验，请更新工作台。")
+        }
         proxy = configuredProxy
-        exitGuard = try configuredProxy.map { try ExitGuard(proxy: $0, store: policyStore(session.state), log: report) }
+        exitGuard = try configuredProxy.map {
+            try ExitGuard(proxy: $0, store: policyStore(session.state, desktop: mode == "desktop"),
+                          control: session.control, log: report)
+        }
+        if let ip = exitGuard?.boundIP {
+            try Data(ip.utf8).write(to: session.control.appendingPathComponent("expected-ip"), options: .atomic)
+        }
         let zone = exitGuard?.timezone ?? "UTC"
         report("客机时区 " + zone)
         if arguments.action == "run" {
@@ -353,8 +366,8 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
         if let selectedProject {
             let directory = try selectedProject.resolved(excluding: protectedDirectories)
             try Data(selectedProject.name.utf8).write(to: session.control.appendingPathComponent("project-name"), options: .atomic)
-            shares.append(try share(directory, tag: "project", readOnly: false))
-            command += " sandbox.project=shared"
+            shares.append(try share(directory, tag: "project", readOnly: selectedProject.accessMode == .readOnly))
+            command += " sandbox.project=" + selectedProject.accessMode.rawValue
         }
         if configuredProxy != nil {
             config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
@@ -428,11 +441,17 @@ private final class Runner: NSObject, VZVirtualMachineDelegate {
                     MainActor.assumeIsolated { desktopWindow.showGuestStatus(message) }
                 }
                 switch message {
-                case "NETWORK_READY": proxy?.markGuestReady()
+                case "NETWORK_READY": exitGuard?.guestReady()
+                case "DESKTOP_PROXY_CHECK": report("[workbench] GUEST_CHECK_STARTED")
                 case "READY": reportedReady = true
                 case "DESKTOP_FAILED": desktopFailed = true
                 case "TRANSFER_OK": transferFinished = true
-                default: break
+                default:
+                    let parts = message.split(separator: " ", maxSplits: 1)
+                    if isDesktop, parts.count == 2, parts[0] == "EXIT_OK" || parts[0] == "EXIT_FAILED",
+                       let token = UUID(uuidString: String(parts[1])) {
+                        exitGuard?.guestResult(token: token, passed: parts[0] == "EXIT_OK")
+                    }
                 }
             }
             if statusBuffer.count > 256 { statusBuffer.removeAll() }
@@ -544,13 +563,18 @@ private enum VMRunner {
     }
 
     private static func exitSettings(_ args: Arguments) throws {
-        guard let endpoint = args.options["--proxy"] else { throw RunnerError("需要指定 HTTP 代理。") }
-        let proxy = try WorkbenchProxy(address: endpoint)
-        let store = try policyStore(args.state)
+        let mode = args.options["--mode"]
+        guard mode == nil || mode == "desktop" else { throw RunnerError("出口规则的 --mode 只能指定 desktop。") }
+        let store = try policyStore(args.state, desktop: mode == "desktop")
         let encoder = JSONEncoder()
         func output<T: Encodable>(_ value: T) throws { print(String(decoding: try encoder.encode(value), as: UTF8.self)) }
+        if args.action == "exit-status" {
+            try output(store.policy(for: args.options["--proxy"]))
+            return
+        }
+        guard let endpoint = args.options["--proxy"] else { throw RunnerError("需要指定 HTTP 代理。") }
+        let proxy = try WorkbenchProxy(address: endpoint)
         switch args.action {
-        case "exit-status": try output(store.policy(for: endpoint))
         case "exit-preview":
             let sample = try proxy.probe.observe(using: store)
             try store.validateCandidate(sample, for: endpoint)

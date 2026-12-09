@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from smoke_desktop import DEFAULT_APP, DEFAULT_TEST_RUNNER
-from smoke_desktop_network import local_proxy, trust_test_proxy
+from smoke_desktop_network import bind_test_exit, local_proxy, trust_test_proxy
 
 
 def exercise(runner, source, root):
@@ -23,6 +23,7 @@ def exercise(runner, source, root):
     assert original.count(ready) == 1
     session.write_text(original.replace(ready, 'as_user python3 /run/seed/drop_guest_probe.py\n' + ready))
     with local_proxy(root) as (endpoint, env, _, _):
+        bind_test_exit(runner, state, assets, endpoint, env)
         trust_test_proxy(assets, root / 'cert/geo.pem')
         log = root / 'drop-test.log'
         with log.open('wb') as output:

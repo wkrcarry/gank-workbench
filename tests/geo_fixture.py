@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 
 class GeoFixture:
     primary = "ipv4.icanhazip.com"
-    fallback = "api.ipify.org"
-    providers = (primary, fallback, "ipwho.is", "api.ip.sb")
+    secondary = "api.ipify.org"
+    providers = (primary, secondary, "ipwho.is", "api.ip.sb")
 
     def __init__(self, directory, zone="America/New_York"):
         directory = Path(directory)
@@ -38,12 +38,16 @@ extendedKeyUsage=serverAuth
         self.context.load_cert_chain(str(self.ca), str(key))
         # These values are data only. The proxy never connects to the addresses.
         self.ip = "93.184.216.34"
+        self.echo_overrides = {}
+        self.guest_ip = None
         self.location_ip = None
+        self.location_overrides = {}
         self.country = "US"
         self.region = "New York"
         self.city = "New York"
         self.zone = zone
         self.http_errors = set()
+        self.retry_after = {}
         self.timeouts = set()
         self.requests = []
         self.invalid_paths = []
@@ -71,10 +75,18 @@ extendedKeyUsage=serverAuth
                 if host in self.timeouts:
                     time.sleep(3)
                     return True
-                if host in self.http_errors:
+                extra_headers = b""
+                if host in self.retry_after:
+                    status, data = b"429 Too Many Requests", b"rate limited"
+                    extra_headers = b"Retry-After: " + self.retry_after[host].encode("ascii") + b"\r\n"
+                elif host in self.http_errors:
                     status, data = b"503 Service Unavailable", b"unavailable"
-                elif host in (self.primary, self.fallback):
-                    data = (self.ip + "\n").encode()
+                elif host in (self.primary, self.secondary):
+                    ip = self.echo_overrides.get(host, self.ip)
+                    # Host probes use curl; the Debian HTTPS probe uses Python's http.client.
+                    if self.guest_ip and b"\r\nuser-agent: curl/" not in request.lower():
+                        ip = self.guest_ip
+                    data = (ip + "\n").encode()
                 else:
                     expected = ("/geoip/" if host == "api.ip.sb" else "/") + self.ip
                     if target.rstrip("/") != expected:
@@ -82,9 +94,11 @@ extendedKeyUsage=serverAuth
                         status, data = b"404 Not Found", b"query the measured address"
                     else:
                         zone = {"id": self.zone} if host == "ipwho.is" else self.zone
-                        data = json.dumps({"success": True, "timezone": zone, "ip": self.location_ip or self.ip,
-                                           "country_code": self.country, "region": self.region, "city": self.city}).encode()
-                tls.sendall(b"HTTP/1.1 " + status + b"\r\nConnection: close\r\nContent-Length: "
+                        fields = {"success": True, "timezone": zone, "ip": self.location_ip or self.ip,
+                                  "country_code": self.country, "region": self.region, "city": self.city}
+                        fields.update(self.location_overrides.get(host, {}))
+                        data = json.dumps({k: v for k, v in fields.items() if v is not None}).encode()
+                tls.sendall(b"HTTP/1.1 " + status + b"\r\n" + extra_headers + b"Connection: close\r\nContent-Length: "
                             + str(len(data)).encode() + b"\r\n\r\n" + data)
         except (OSError, ValueError, IndexError):
             pass

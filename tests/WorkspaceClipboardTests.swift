@@ -16,6 +16,30 @@ struct WorkspaceClipboardTests {
             restored = try JSONDecoder().decode(SandboxSpec.self, from: saved)
             precondition(restored.clipboardEnabled == enabled)
         }
-        print("PASS: clipboard defaults and saved preferences")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let grant = try SharedProjectFolder(folder, excluding: [])
+        precondition(grant.accessMode == .readOnly)
+        restored.desktopProject = try grant.checkedGrant(for: .readWrite, excluding: [])
+        let saved = try JSONEncoder().encode(restored)
+        let reopened = try JSONDecoder().decode(SandboxSpec.self, from: saved)
+        precondition(reopened.desktopProject?.accessMode == .readWrite)
+
+        var oldWorkspace = try JSONSerialization.jsonObject(with: saved) as! [String: Any]
+        var oldProject = oldWorkspace["desktopProject"] as! [String: Any]
+        oldProject.removeValue(forKey: "grantedAccess")
+        oldWorkspace["desktopProject"] = oldProject
+        let oldData = try JSONSerialization.data(withJSONObject: oldWorkspace)
+        let migrated = try JSONDecoder().decode(SandboxSpec.self, from: oldData)
+        precondition(migrated.desktopProject?.accessMode == .readOnly)
+        precondition(migrated.desktopProject?.identity == grant.identity)
+        if getuid() != 0 {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            _ = try grant.resolved(excluding: [])
+            precondition((try? grant.checkedGrant(for: .readWrite, excluding: [])) == nil)
+        }
+        print("PASS: clipboard preferences, explicit project write access and read-only legacy grants")
     }
 }

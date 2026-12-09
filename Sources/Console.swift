@@ -8,12 +8,13 @@ final class VMConsole: ObservableObject, Identifiable {
     let spec: SandboxSpec
     let mode: WorkbenchMode
     @Published private(set) var ended = false
-    @Published private(set) var desktopReady = false
+    @Published private(set) var desktopStatus = DesktopStatus()
     @Published private(set) var notice = "正在启动 Linux…"
     private let process: Process
     private let input = Pipe(), output = Pipe()
     private let writer = DispatchQueue(label: "LocalWorkbench.input")
     private var recentOutput = Data()
+    private var statusReader = DesktopStatusReader()
     private var started = false
     private var wantsStop = false
     private var desktopFailure: ((String) -> Void)?
@@ -45,29 +46,27 @@ final class VMConsole: ObservableObject, Identifiable {
         started = true
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = output
+        let hostOutput = mode == .desktop ? Pipe() : output
+        process.standardError = hostOutput
         do {
             try process.run()
             try? input.fileHandleForReading.close()
             try? output.fileHandleForWriting.close()
+            if mode == .desktop { try? hostOutput.fileHandleForWriting.close() }
             if mode != .desktop { notice = "Linux 串口终端" }
-            let pipe = output.fileHandleForReading, proc = process
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                while true {
-                    let data = pipe.availableData
-                    if data.isEmpty { break }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        self.recentOutput.append(data)
-                        if self.recentOutput.count > 131_072 { self.recentOutput.removeFirst(self.recentOutput.count - 131_072) }
-                        if self.mode == .desktop, !self.desktopReady,
-                           self.recentOutput.range(of: Data("[workbench] READY mode=desktop".utf8)) != nil {
-                            self.desktopReady = true
-                            self.notice = "Claude 桌面已打开"
-                        }
-                        self.display(data)
+            let proc = process, readers = DispatchGroup(), queue = DispatchQueue.global(qos: .userInitiated)
+            var streams: [(FileHandle, DesktopOutputSource)] = [(output.fileHandleForReading, .guest)]
+            if mode == .desktop { streams.append((hostOutput.fileHandleForReading, .host)) }
+            for (pipe, source) in streams {
+                queue.async(group: readers) { [weak self] in
+                    while true {
+                        let data = pipe.availableData
+                        if data.isEmpty { break }
+                        DispatchQueue.main.async { [weak self] in self?.receive(data, from: source) }
                     }
                 }
+            }
+            readers.notify(queue: queue) { [weak self] in
                 proc.waitUntilExit()
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -77,9 +76,7 @@ final class VMConsole: ObservableObject, Identifiable {
                     if proc.terminationStatus != 0, let failure = self.desktopFailure {
                         let lines = String(decoding: self.recentOutput, as: UTF8.self)
                             .split(whereSeparator: \.isNewline)
-                        let prefix = "[workbench:error] "
-                        let detail = lines.last(where: { $0.hasPrefix(prefix) }).map { String($0.dropFirst(prefix.count)) }
-                        failure(detail ?? lines.last.map(String.init) ?? self.notice)
+                        failure(self.desktopStatus.startupError ?? lines.last.map(String.init) ?? self.notice)
                     }
                 }
             }
@@ -88,6 +85,17 @@ final class VMConsole: ObservableObject, Identifiable {
             notice = error.localizedDescription
             desktopFailure?(notice)
         }
+    }
+
+    private func receive(_ data: Data, from source: DesktopOutputSource) {
+        recentOutput.append(data)
+        if recentOutput.count > 131_072 { recentOutput.removeFirst(recentOutput.count - 131_072) }
+        if mode == .desktop {
+            statusReader.receive(data, from: source)
+            if !desktopStatus.ready && statusReader.status.ready { notice = "Claude 桌面已打开" }
+            if desktopStatus != statusReader.status { desktopStatus = statusReader.status }
+        }
+        display(data)
     }
 
     private func display(_ data: Data) {
@@ -201,10 +209,33 @@ struct ConsoleScreen: View {
             if session.mode == .desktop {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        if !session.desktopReady && !session.ended { ProgressView().controlSize(.small) }
+                        if !session.desktopStatus.ready && !session.ended { ProgressView().controlSize(.small) }
                         Text(session.notice).font(.title3)
                     }
-                    DisclosureGroup("启动日志", isExpanded: $showDesktopLog) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                        GridRow {
+                            Text("当前网络").foregroundStyle(.secondary)
+                            if session.ended {
+                                Text("已关闭")
+                            } else {
+                                switch session.desktopStatus.network {
+                                case .checking: Text("正在核验出口")
+                                case .online: Text("已联网")
+                                case .blocked(let reason): Text("已断网 · " + reason).foregroundStyle(.red)
+                                case .rechecking(let reason): Text("已断网，正在复检 · " + reason).foregroundStyle(.red)
+                                }
+                            }
+                        }
+                        GridRow {
+                            Text("工作区绑定 IP").foregroundStyle(.secondary)
+                            Text(session.desktopStatus.boundIP ?? "待确认").textSelection(.enabled)
+                        }
+                        GridRow {
+                            Text("启动时 Debian 实测 IP").foregroundStyle(.secondary)
+                            Text(session.desktopStatus.guestIP ?? (session.ended ? session.desktopStatus.lastMeasurement : "等待客机检测")).textSelection(.enabled)
+                        }
+                    }
+                    DisclosureGroup("运行日志", isExpanded: $showDesktopLog) {
                         if showDesktopLog { GuestConsoleView(session: session).frame(minHeight: 180) }
                     }
                     Spacer()

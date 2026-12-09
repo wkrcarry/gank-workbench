@@ -12,37 +12,43 @@ struct ExitRuleSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("出口规则").font(.title2.weight(.semibold))
+            Text(Runtime.isDebianDesktop ? "工作区出口绑定" : "出口规则").font(.title2.weight(.semibold))
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
                 GridRow { Text("沙盒"); Text(spec.name) }
                 GridRow { Text("代理地址"); Text(spec.proxyEndpoint ?? "").textSelection(.enabled) }
                 if let saved {
-                    GridRow {
-                        Text("允许的出口")
-                        Picker("允许的出口", selection: $scope) {
-                            ForEach(ExitScope.allCases, id: \.self) { item in Text(item.title).tag(item) }
-                        }.labelsHidden().disabled(busy != nil)
+                    if !Runtime.isDebianDesktop {
+                        GridRow {
+                            Text("允许的出口")
+                            Picker("允许的出口", selection: $scope) {
+                                ForEach(ExitScope.allCases, id: \.self) { item in Text(item.title).tag(item) }
+                            }.labelsHidden().disabled(busy != nil)
+                        }
                     }
                     GridRow {
-                        Text("已绑定基准")
-                        Text(saved.anchor.map(describe) ?? "尚未绑定，首次联网检查通过后自动建立")
+                        Text(Runtime.isDebianDesktop ? "工作区绑定 IP" : "已绑定基准")
+                        Text(saved.anchor.map(describe) ?? (Runtime.isDebianDesktop ? "尚未绑定" : "尚未绑定，首次联网检查通过后自动建立"))
                             .textSelection(.enabled)
                     }
                 }
             }
             if saved != nil {
-                Text("基准按沙盒和代理地址保存。同一地址背后切换节点时，仍沿用此基准。中国大陆出口或无法确认地区时，沙盒保持断网。")
+                Text(Runtime.isDebianDesktop
+                     ? "更换代理地址或端口后，此工作区仍使用同一个绑定 IP。"
+                     : "基准按沙盒和代理地址保存。同一地址背后切换节点时，仍沿用此基准。中国大陆出口或无法确认地区时，沙盒保持断网。")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    Button("保存范围") {
-                        let selected = scope
-                        perform("正在保存范围…") {
-                            try await Runtime.setExitScope(selected, for: spec)
-                            try await load()
-                            notice = "已保存出口范围。"
-                        }
-                    }.disabled(saved?.scope == scope || busy != nil)
-                    Button("检查并绑定出口…") {
+                    if !Runtime.isDebianDesktop {
+                        Button("保存范围") {
+                            let selected = scope
+                            perform("正在保存范围…") {
+                                try await Runtime.setExitScope(selected, for: spec)
+                                try await load()
+                                notice = "已保存出口范围。"
+                            }
+                        }.disabled(saved?.scope == scope || busy != nil)
+                    }
+                    Button(Runtime.isDebianDesktop ? "检测并预览出口…" : "检查并绑定出口…") {
                         perform("正在通过此代理检测出口…") {
                             preview = try await Runtime.previewExit(spec)
                         }
@@ -67,7 +73,7 @@ struct ExitRuleSettings: View {
         .padding(24).frame(width: 490)
         .onAppear { perform("正在读取规则…", work: load) }
         .interactiveDismissDisabled(busy != nil)
-        .alert(saved?.anchor == nil ? "绑定这个出口？" : "替换此代理的出口基准？", isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }),
+        .alert(saved?.anchor == nil ? "绑定这个出口？" : (Runtime.isDebianDesktop ? "更换工作区绑定 IP？" : "替换此代理的出口基准？"), isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }),
                presenting: preview) { observed in
             Button("取消", role: .cancel) {}
             Button("确认绑定") {
@@ -79,7 +85,9 @@ struct ExitRuleSettings: View {
             }
         } message: { observed in
             let previous = saved?.anchor.map { "已有基准\n" + describe($0) + "\n\n" } ?? ""
-            Text(previous + "检测到的出口\n" + describe(observed) + "\n\n确认后将再次检查，出口一致时保存为此代理的新基准。")
+            let source = Runtime.isDebianDesktop ? "Mac 通过指定代理检测到的出口" : "检测到的出口"
+            let consequence = Runtime.isDebianDesktop ? "确认后将再次检测并绑定。启动时 Debian 会独立核对这个 IP。" : "确认后将再次检查，出口一致时保存为此代理的新基准。"
+            Text(previous + source + "\n" + describe(observed) + "\n\n" + consequence)
         }
     }
 

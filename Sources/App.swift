@@ -36,6 +36,7 @@ private final class SandboxWorkspace: ObservableObject {
     @Published var isError = false
     @Published var canSave = false
     @Published var observedRunning: [UUID: Bool] = [:]
+    @Published private(set) var lastDesktopMeasurement: [UUID: String] = [:]
 
     private let queue = DispatchQueue(label: "ClaudeSandbox.runtime", qos: .userInitiated)
 
@@ -83,6 +84,7 @@ private final class SandboxWorkspace: ObservableObject {
     }
 
     func start(_ spec: SandboxSpec, mode: WorkbenchMode) {
+        if mode == .desktop { lastDesktopMeasurement.removeValue(forKey: spec.id) }
         do {
             let terminal = try VMConsole(spec, mode: mode)
             session = terminal
@@ -97,7 +99,12 @@ private final class SandboxWorkspace: ObservableObject {
     }
 
     func finishConsole() {
-        if let session { observedRunning[session.spec.id] = false }
+        if let session {
+            observedRunning[session.spec.id] = false
+            if session.mode == .desktop {
+                lastDesktopMeasurement[session.spec.id] = session.desktopStatus.lastMeasurement
+            }
+        }
         session = nil
         WorkbenchAppDelegate.session = nil
         message = ""
@@ -118,10 +125,13 @@ private final class SandboxWorkspace: ObservableObject {
         picker.canChooseFiles = false
         picker.allowsMultipleSelection = false
         picker.prompt = importing ? "导入这个目录的副本" : "导出到这里"
-        picker.message = importing ? "选中的文件夹会复制到沙盒。工作台跳过 .git、.env、密钥文件及链接，修改保留在副本里。" : "工作台会在所选位置创建一个新目录。"
+        picker.message = importing ? "导入后，此目录的副本会成为当前工作副本。工作台跳过 .git、.env、常见密钥文件及链接。" : "工作台会在所选位置新建一个目录，供你检查和比较修改。"
         guard picker.runModal() == .OK, let folder = picker.url else { return }
         run(importing ? "正在导入项目副本…" : "正在导出项目副本…", work: {
-            try Runtime.transfer(spec, folder: folder, importing: importing)
+            guard try !Runtime.isRunning(spec) else {
+                throw WorkspaceError("请先停止沙盒，再导入或导出工作副本。")
+            }
+            return try Runtime.transfer(spec, folder: folder, importing: importing)
         }, finish: { result in
             self.report(importing ? result : "已导出到 " + result)
         })
@@ -140,23 +150,36 @@ private final class SandboxWorkspace: ObservableObject {
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.allowsMultipleSelection = false
-        picker.prompt = "允许读写此文件夹"
-        picker.message = "Debian 和 Claude 将能读取这里的内容。编辑和删除会直接作用于本机文件。"
+        picker.prompt = "只读共享此文件夹"
+        picker.message = "Debian 和 Claude 可以读取此目录内的文件，包括隐藏文件。"
         guard picker.runModal() == .OK, let folder = picker.url else { return }
-        changeProject(spec, to: folder)
+        changeProject(spec) { try SharedProjectFolder(folder, excluding: [Runtime.root, Bundle.main.bundleURL]) }
     }
 
-    func changeProject(_ spec: SandboxSpec, to folder: URL?) {
+    func setProjectAccess(_ spec: SandboxSpec, project: SharedProjectFolder, to mode: ProjectAccess) {
+        if mode == .readWrite {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "允许直接修改「\(project.name)」中的原件？"
+            alert.informativeText = "Debian 中可访问此目录的程序都能修改或删除 Mac 上的原件。如果文件与目录外的文件是硬链接，原地修改也会影响外面的文件。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "允许直接写入")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        changeProject(spec) { try project.checkedGrant(for: mode, excluding: [Runtime.root, Bundle.main.bundleURL]) }
+    }
+
+    func changeProject(_ spec: SandboxSpec, prepare: @escaping () throws -> SharedProjectFolder?) {
         run("正在更新项目授权…", work: {
             guard try !Runtime.isRunning(spec) else {
                 throw WorkspaceError("请先停止正在运行的沙盒，再更改项目授权。")
             }
-            return try folder.map { try SharedProjectFolder($0, excluding: [Runtime.root, Bundle.main.bundleURL]) }
+            return try prepare()
         }, finish: { grant in
             var updated = spec
             updated.desktopProject = grant
             try self.save(updated)
-            self.report(grant.map { "已授权「\($0.name)」，下次打开 Claude 时生效。" } ?? "已取消共享本机文件夹。")
+            self.report(grant.map { "已保存「\($0.name)」的授权，下次打开 Claude 时生效。" } ?? "已取消共享本机文件夹。")
         })
     }
 
@@ -233,6 +256,7 @@ private struct WorkspaceView: View {
     @State private var editor: EditorTarget?
     @State private var deleting: SandboxSpec?
     @State private var exitRules: SandboxSpec?
+    @State private var bindingRevision = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -260,7 +284,7 @@ private struct WorkspaceView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         if let spec = model.selected {
                             if Runtime.isDebianDesktop {
-                                DesktopSettingsView(model: model, spec: spec,
+                                DesktopSettingsView(model: model, spec: spec, bindingRevision: bindingRevision,
                                     edit: { editor = EditorTarget(existing: spec) },
                                     rules: { exitRules = spec }, remove: { deleting = spec }).id(spec.id)
                             } else {
@@ -309,7 +333,7 @@ private struct WorkspaceView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
-        .sheet(item: $exitRules) { spec in ExitRuleSettings(spec: spec) }
+        .sheet(item: $exitRules, onDismiss: { bindingRevision += 1 }) { spec in ExitRuleSettings(spec: spec) }
         .sheet(item: $editor) { target in SandboxEditor(model: model, existing: target.existing) }
         .alert("删除这个沙盒？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -375,16 +399,20 @@ private struct WorkspaceView: View {
 private struct DesktopSettingsView: View {
     @ObservedObject var model: SandboxWorkspace
     let spec: SandboxSpec
+    let bindingRevision: Int
     let edit: () -> Void
     let rules: () -> Void
     let remove: () -> Void
     @State private var address: String
     @State private var proxyError = ""
+    @State private var binding: ExitPolicyRecord?
+    @State private var bindingError = ""
 
-    init(model: SandboxWorkspace, spec: SandboxSpec, edit: @escaping () -> Void,
+    init(model: SandboxWorkspace, spec: SandboxSpec, bindingRevision: Int, edit: @escaping () -> Void,
          rules: @escaping () -> Void, remove: @escaping () -> Void) {
         self.model = model
         self.spec = spec
+        self.bindingRevision = bindingRevision
         self.edit = edit
         self.rules = rules
         self.remove = remove
@@ -392,6 +420,11 @@ private struct DesktopSettingsView: View {
     }
 
     private var unsaved: Bool { address != (spec.online ? spec.proxyEndpoint ?? "" : "") }
+
+    private var boundAddressText: String {
+        if let binding { return binding.anchor?.ip ?? "尚未绑定" }
+        return bindingError.isEmpty ? "正在读取…" : "读取失败"
+    }
 
     private func saveProxy() {
         do {
@@ -408,7 +441,7 @@ private struct DesktopSettingsView: View {
                 Spacer()
                 Button("打开 Claude 桌面版") { model.start(spec, mode: .desktop) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(unsaved || spec.configuredProxy == nil)
+                    .disabled(unsaved || spec.configuredProxy == nil || binding?.anchor == nil)
             }
             Divider()
             Text("网络代理").font(.headline)
@@ -417,27 +450,59 @@ private struct DesktopSettingsView: View {
                     .accessibilityLabel("HTTP 代理地址").onSubmit { if unsaved { saveProxy() } }
                     .onChange(of: address) { _, _ in proxyError = "" }
                 Button("保存代理", action: saveProxy).disabled(!unsaved)
-                Button("出口规则…", action: rules).disabled(spec.configuredProxy == nil || unsaved)
             }
-            Text(proxyError.isEmpty ? (unsaved ? "保存地址后即可验证代理并启动。" :
-                (spec.configuredProxy == nil ? "请先配置 HTTP 代理。" : "启动时验证代理，连接失败时阻止 Claude 启动。")) : proxyError)
-                .font(.callout).foregroundStyle(proxyError.isEmpty ? Color.secondary : Color.red)
+            if !proxyError.isEmpty {
+                Text(proxyError).font(.callout).foregroundStyle(.red)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    Text("工作区绑定 IP").foregroundStyle(.secondary)
+                    Text(boundAddressText).textSelection(.enabled)
+                    Button(binding?.anchor == nil ? "绑定出口…" : "更换绑定…", action: rules)
+                        .disabled(spec.configuredProxy == nil || unsaved)
+                }
+                GridRow {
+                    Text("Debian 实测 IP").foregroundStyle(.secondary)
+                    Text(model.lastDesktopMeasurement[spec.id].map { "上次启动 · " + $0 } ?? "尚未检测")
+                        .textSelection(.enabled)
+                }
+            }
+            if !bindingError.isEmpty {
+                Text(bindingError).font(.callout).foregroundStyle(.red)
+            } else if unsaved || spec.configuredProxy == nil {
+                Text("请先保存 HTTP 代理地址。").font(.callout).foregroundStyle(.secondary)
+            } else if binding != nil && binding?.anchor == nil {
+                Text("首次启动前，请检测并绑定工作区出口。").font(.callout).foregroundStyle(.secondary)
+            }
             Divider()
             Text("本机项目").font(.headline)
             if let project = spec.desktopProject {
                 Text(project.path).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 Text("Debian 路径  \(project.mountPath)")
                     .font(.callout).textSelection(.enabled)
-                Text("主目录名称可用时，也可从 ~/\(project.name) 打开。编辑确认由 Claude 管理。")
+                Text(project.accessMode == .readOnly ? "只读共享 · Mac 上的文件受写入保护" : "读写共享 · 编辑和删除会直接作用于 Mac 原件")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("尚未共享本机文件夹").foregroundStyle(.secondary)
             }
             HStack {
                 Button(spec.desktopProject == nil ? "选择文件夹…" : "更换文件夹…") { model.chooseProject(spec) }
-                if spec.desktopProject != nil {
-                    Button("取消共享") { model.changeProject(spec, to: nil) }
+                if let project = spec.desktopProject {
+                    if project.accessMode == .readOnly {
+                        Button("允许直接写入…") { model.setProjectAccess(spec, project: project, to: .readWrite) }
+                    } else {
+                        Button("改为只读") { model.setProjectAccess(spec, project: project, to: .readOnly) }
+                    }
+                    Button("取消共享") { model.changeProject(spec) { nil } }
                 }
+            }
+            Divider()
+            Text("沙盒工作副本").font(.headline)
+            Text("在 Debian 的文件选择窗口按 Ctrl+L，输入 /run/工作副本 即可打开。停止沙盒后可导入或导出副本。")
+                .font(.callout).textSelection(.enabled)
+            HStack {
+                Button("导入工作副本…") { model.transfer(spec, importing: true) }
+                Button("导出副本供审阅…") { model.transfer(spec, importing: false) }
             }
             Divider()
             HStack {
@@ -449,11 +514,21 @@ private struct DesktopSettingsView: View {
             Text("系统盘   " + Runtime.desktopDiskUsage(spec))
             HStack {
                 Button("停止沙盒") { model.stop(spec) }
-                Button("导出沙盒内的项目副本…") { model.transfer(spec, importing: false) }
                 Spacer()
                 Button("删除沙盒…", role: .destructive, action: remove)
             }
         }.disabled(model.progress != nil || !model.canSave)
+        .onChange(of: spec.configuredProxy) { _, proxy in address = proxy ?? "" }
+        .task(id: bindingRevision) {
+            binding = nil
+            bindingError = ""
+            do {
+                let saved = try await Runtime.exitRule(spec)
+                if !Task.isCancelled { binding = saved }
+            } catch {
+                if !Task.isCancelled { bindingError = error.localizedDescription }
+            }
+        }
     }
 }
 

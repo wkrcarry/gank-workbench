@@ -32,7 +32,9 @@ for arg in $(cat /proc/cmdline); do
     sandbox.mode=*) mode=${arg#*=} ;;
     sandbox.hostname=*) host=${arg#*=} ;;
     sandbox.timezone=*) zone=${arg#*=} ;;
-    sandbox.project=shared) shared_project=1 ;;
+    sandbox.project=ro) shared_project=ro ;;
+    sandbox.project=rw) shared_project=rw ;;
+    sandbox.project=*) desktop_error '项目共享模式无效，请更新工作台。' ;;
     sandbox.clipboard=1) clipboard=1 ;;
     sandbox.proxy=17895) online=1 ;;
   esac
@@ -104,13 +106,15 @@ if [ -f "$selection/home-name" ]; then
 fi
 # Old bookmarks at this path must keep pointing to the sandbox's local project.
 ln -snfT "$project" "$selection/active"
+# A fresh, root-owned /run provides a stable shortcut even if a host share has the same name.
+ln -sT "$project" "/run/工作副本"
 if [ -n "$shared_project" ]; then
   read_project_name /run/hostctl/project-name
   project="$share_root/$project_name"
   mkdir -p "$share_root"
   mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$share_root"
   mkdir -- "$project" || desktop_error 'Debian 无法使用所选文件夹原名创建挂载目录。'
-  mount -t virtiofs -o rw,nodev,nosuid project "$project" ||
+  mount -t virtiofs -o "$shared_project,nodev,nosuid" project "$project" ||
     desktop_error '无法挂载授权的项目目录。请确认文件夹仍可访问，再打开 Claude。'
   # VirtioFS can present host-owned files as UID 0. Trust only the project the
   # user granted, for this session, without writing to either Git config file.
@@ -182,6 +186,52 @@ if [ -n "$online" ]; then
   printf 'NETWORK_READY\n' >/dev/hvc1
 fi
 
+printf 'DESKTOP_PROXY_CHECK\n' >/dev/hvc1
+if [ ! -r /run/hostctl/expected-ip ]; then
+  desktop_error '缺少工作区绑定 IP，请先在工作台检查并绑定出口。'
+fi
+# Open the host's read-only binding as PID 1. The probe itself runs as the
+# desktop user, in Python isolated mode, through the same loopback proxy.
+check_exit() {
+  if as_user python3 -I /run/seed/check-desktop-exit.py </run/hostctl/expected-ip 2>/run/desktop-exit-error; then
+    printf 'EXIT_OK %s\n' "$1" >/dev/hvc1
+  else
+    printf 'EXIT_FAILED %s\n' "$1" >/dev/hvc1
+    return 1
+  fi
+}
+exit_request() {
+  cat /run/hostctl/exit-check 2>/dev/null || true
+}
+last_request=
+i=0
+while :; do
+  request=$(exit_request)
+  if [ -n "$request" ] && [ "$request" != "$last_request" ]; then
+    last_request=$request
+    if ! check_exit "$request"; then
+      reason=$(cat /run/desktop-exit-error)
+      desktop_error "${reason:-Debian 出口验证失败，Claude 未启动。}"
+    fi
+  fi
+  if [ -n "$request" ] && [ "$request" = "$(cat /run/hostctl/exit-accepted 2>/dev/null || true)" ]; then break; fi
+  i=$((i + 1))
+  [ "$i" -lt 180 ] || desktop_error '未收到有效的联网许可，请检查代理后重试。'
+  sleep .5
+done
+# The authenticated lifecycle port is root-only. Each recovery attempt has its
+# own host-issued token, so a previous result cannot reopen a suspended session.
+(
+  while :; do
+    request=$(exit_request)
+    if [ -n "$request" ] && [ "$request" != "$last_request" ]; then
+      last_request=$request
+      check_exit "$request" >/dev/null || true
+    fi
+    sleep 1
+  done
+) &
+
 export DISPLAY=:0 XAUTHORITY=/run/workbench.xauth XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Openbox
 touch "$XAUTHORITY"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
@@ -195,10 +245,6 @@ until xdpyinfo >/dev/null 2>&1; do
   kill -0 "$xorg" && [ "$i" -lt 150 ] || { echo '[workbench] X11 failed to start'; exit 1; }
   i=$((i + 1)); sleep .2
 done
-printf 'DESKTOP_PROXY_CHECK\n' >/dev/hvc1
-if ! as_user python3 /run/seed/check-desktop-proxy.py; then
-  desktop_error 'Debian 内的代理连接失败，Claude 未启动。请检查代理后重试。'
-fi
 printf 'DESKTOP_CLIENT\n' >/dev/hvc1
 if [ -d /run/hostctl/drops ]; then
   mkdir /run/workbench-drops /run/gank-inbox

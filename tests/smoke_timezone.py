@@ -4,7 +4,9 @@ Use scripts/build.sh --test-runner to enable the temporary CA and short lease.
 No service here connects to the internet.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -65,10 +67,12 @@ class Harness:
         self.assets = assets.resolve()
         self.state = root / "state"
         self.env = {**os.environ, "TZ": "Asia/Tokyo", "WORKBENCH_TEST_GEO_CA": str(geo.ca),
-                    "WORKBENCH_TEST_FAST_CHECKS": "1"}
+                    "WORKBENCH_TEST_FAST_CHECKS": "1", "WORKBENCH_TEST_GEO_TTL": "0"}
 
     def action(self, action, endpoint, *args, success=True):
-        command = [self.runner, action, "--state", self.state, "--proxy", endpoint, *args]
+        command = [self.runner, action, "--state", self.state, *args]
+        if endpoint is not None:
+            command.extend(["--proxy", endpoint])
         if action in {"exit-preview", "exit-bind"}:
             command.extend(["--assets", self.assets])
         p = subprocess.run(command, env=self.env, capture_output=True, timeout=25)
@@ -157,6 +161,95 @@ class Guest:
         assert self.buffer[start:self.cursor].strip() == b"0", (marker, self.diagnostics())
 
 
+def verify_consensus(h, geo, endpoint):
+    geo.requests.clear()
+    initial = h.action("exit-preview", endpoint)
+    assert [initial[k] for k in ("ip", "country", "region", "city", "timezone")] == [
+        geo.ip, geo.country, geo.region, geo.city, geo.zone]
+    assert sorted(geo.requests) == sorted(geo.providers), geo.requests
+
+    for host in geo.providers:
+        geo.http_errors = {host}
+        h.action("exit-preview", endpoint, success=False)
+    geo.http_errors.clear()
+
+    geo.echo_overrides[geo.secondary] = "93.184.216.35"
+    h.action("exit-preview", endpoint, success=False)
+    h.action("exit-bind", endpoint, "--expect-observation", json.dumps(initial), success=False)
+    geo.echo_overrides.clear()
+    for fields in ({"country_code": "CA"}, {"country_code": None}, {"ip": "93.184.216.35"},
+                   {"timezone": "America/Los_Angeles"}, {"timezone": None}):
+        geo.location_overrides["api.ip.sb"] = fields
+        h.action("exit-preview", endpoint, success=False)
+    geo.location_overrides.clear()
+
+    geo.timeouts = {geo.secondary}
+    h.action("exit-preview", endpoint, success=False)
+    geo.timeouts.clear()
+    assert h.action("exit-status", endpoint).get("anchor") is None
+    assert h.action("exit-preview", endpoint) == initial
+    return initial
+
+
+def verify_geo_cache(h, geo, a, b):
+    cache = geo.ca.parent / "geo-cache"
+    previous = geo.ip
+    geo.ip = "93.184.216.41"
+    h.env["WORKBENCH_TEST_GEO_TTL"] = "900"
+
+    def expire():
+        path = cache / (geo.ip + ".json")
+        record = json.loads(path.read_text())
+        record["evidence"]["observed"] -= 901
+        path.write_text(json.dumps(record))
+
+    try:
+        geo.requests.clear()
+        # Simultaneous cold starts through different ports with the same
+        # measured address should consume only one request to each geo service.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda proxy: h.action("exit-preview", proxy), (a, b)))
+        assert results[0] == results[1] and results[0]["ip"] == geo.ip
+        assert geo.requests.count(geo.primary) == geo.requests.count(geo.secondary) == 2
+        assert geo.requests.count("ipwho.is") == geo.requests.count("api.ip.sb") == 1
+
+        # Cached location cannot substitute for current proxy evidence.
+        geo.http_errors = {geo.secondary}
+        h.action("exit-preview", a, success=False)
+        geo.http_errors.clear()
+        geo.ip = "93.184.216.42"
+        geo.location_overrides["api.ip.sb"] = {"timezone": "America/Indianapolis"}
+        geo.zone = "America/Indiana/Indianapolis"
+        sample = h.action("exit-preview", b)
+        assert sample["ip"] == geo.ip and sample["timezone"] == "America/Indiana/Indianapolis"
+        assert geo.requests.count("ipwho.is") == geo.requests.count("api.ip.sb") == 2
+        expire()
+        geo.location_overrides["api.ip.sb"] = {"timezone": "America/New_York"}
+        h.action("exit-preview", b, success=False)
+        geo.location_overrides.clear()
+        for retry in ("120", formatdate(time.time() + 120, usegmt=True)):
+            geo.retry_after["ipwho.is"] = retry
+            started = time.time()
+            h.action("exit-preview", a, success=False)
+            record_path = cache / (geo.ip + ".json")
+            record = json.loads(record_path.read_text())
+            assert abs(record["rateLimit"]["until"] - started - 120) < 4, record
+            attempts = geo.requests.count("ipwho.is")
+            geo.retry_after.clear()
+            h.action("exit-preview", b, success=False)
+            assert geo.requests.count("ipwho.is") == attempts
+            record["rateLimit"]["until"] = time.time() - 1
+            record_path.write_text(json.dumps(record))
+            assert h.action("exit-preview", a)["ip"] == geo.ip
+            expire()
+    finally:
+        h.env["WORKBENCH_TEST_GEO_TTL"] = "0"
+        geo.ip, geo.zone = previous, "America/New_York"
+        geo.http_errors.clear()
+        geo.location_overrides.clear()
+        geo.retry_after.clear()
+
+
 def verify_rules(h, geo, a, b):
     def scope(endpoint, rule):
         h.action("exit-set", endpoint, "--exit-scope", rule)
@@ -168,17 +261,7 @@ def verify_rules(h, geo, a, b):
         h.action("exit-bind", endpoint, "--expect-observation", json.dumps(observation), success=success)
 
     assert status()["scope"] == "country" and status().get("anchor") is None
-    initial = h.action("exit-preview", a)
-    assert [initial[k] for k in ("ip", "country", "region", "city", "timezone")] == [
-        geo.ip, geo.country, geo.region, geo.city, geo.zone]
-    assert geo.requests == [geo.primary, "ipwho.is"], geo.requests
-
-    geo.requests.clear()
-    geo.http_errors = {geo.primary, "ipwho.is"}
-    assert h.action("exit-preview", a) == initial
-    assert geo.requests == [geo.primary, geo.fallback, "ipwho.is", "api.ip.sb"], geo.requests
-    geo.http_errors = set()
-    assert status().get("anchor") is None
+    initial = verify_consensus(h, geo, a)
 
     scope(a, "fixed")
     bind(a, initial)
@@ -228,6 +311,36 @@ def verify_rules(h, geo, a, b):
     assert status(b)["anchor"] == second
 
 
+def verify_desktop_binding(h, geo, first_proxy, other_proxy):
+    desktop = ("--mode", "desktop")
+    # Simulate an existing workspace created before desktop bindings existed.
+    legacy_sample = h.action("exit-preview", first_proxy)
+    h.action("exit-bind", first_proxy, "--expect-observation", json.dumps(legacy_sample))
+    assert h.action("exit-status", first_proxy)["anchor"] == legacy_sample
+    unbound = h.action("exit-status", None, *desktop)
+    assert unbound["scope"] == "fixed" and unbound.get("anchor") is None
+
+    sample = h.action("exit-preview", first_proxy, *desktop)
+    assert h.action("exit-status", None, *desktop) == unbound
+    h.action("exit-bind", first_proxy, *desktop, "--expect-observation", json.dumps(sample))
+    bound = {"scope": "fixed", "anchor": sample}
+    assert h.action("exit-status", None, *desktop) == bound
+    assert h.action("exit-status", other_proxy, *desktop) == bound
+    h.action("exit-set", other_proxy, *desktop, "--exit-scope", "any", success=False)
+
+    original_ip = geo.ip
+    try:
+        geo.ip = "93.184.216.39"
+        h.action("exit-bind", other_proxy, *desktop, "--expect-observation", json.dumps(sample), success=False)
+        assert h.action("exit-status", None, *desktop) == bound
+        replacement = h.action("exit-preview", other_proxy, *desktop)
+        h.action("exit-bind", other_proxy, *desktop, "--expect-observation", json.dumps(replacement))
+        assert h.action("exit-status", first_proxy, *desktop) == {"scope": "fixed", "anchor": replacement}
+        assert h.action("exit-status", first_proxy)["anchor"] == legacy_sample
+    finally:
+        geo.ip = original_ip
+
+
 def verify_guest(h, geo, endpoint, stream_opened, token):
     h.action("exit-set", endpoint, "--exit-scope", "city")
     assert h.action("exit-status", endpoint).get("anchor") is None
@@ -254,14 +367,17 @@ def verify_guest(h, geo, endpoint, stream_opened, token):
         g.wait("已恢复客机网络", 25)
         g.command(check)
 
-        # Confirm the runner has observed both timeouts. Its last good lease is
-        # still valid at this point; the failed sample must not renew that lease.
-        geo.timeouts = {geo.primary, geo.fallback}
-        g.wait("当前联网许可未续期", 15)
-        g.command(check)
-        g.wait("出口检查许可已到期", 18)
-        g.wait("已断开客机网络")
+        # The first failed recheck must close the live stream and block new requests,
+        # including when one independent service is still returning a valid address.
+        stream_opened.clear()
+        g.command(f"({stream} >/dev/null 2>&1; touch /tmp/timeout-stream-ended) & true")
+        assert stream_opened.wait(5)
+        before_failure = g.cursor
+        geo.timeouts = {geo.secondary}
+        g.wait("已断开客机网络", 15)
+        assert "许可已到期".encode() not in g.buffer[before_failure:g.cursor], g.diagnostics()
         g.command(blocked)
+        g.command("for n in 1 2 3 4 5; do test ! -f /tmp/timeout-stream-ended || break; sleep .2; done && test -f /tmp/timeout-stream-ended")
         geo.timeouts = set()
         g.wait("已恢复客机网络", 25)
         g.command(check)
@@ -276,7 +392,7 @@ def verify_guest(h, geo, endpoint, stream_opened, token):
         g.command(check)
 
         # Explicit provider errors deny egress on recheck even when the country matched before.
-        geo.http_errors = {geo.primary, geo.fallback}
+        geo.http_errors = {"api.ip.sb"}
         g.wait("已断开客机网络", 14)
         g.command(blocked)
         geo.http_errors = set()
@@ -308,10 +424,14 @@ def main():
         token = secrets.token_hex(16)
         h = Harness(args.runner, args.assets, root, geo)
         with proxy(geo, token) as (a, _), proxy(geo, token) as (b, _), proxy(geo, token) as (live, stream_opened):
+            verify_geo_cache(h, geo, a, b)
+            print("PASS cached geo consensus, live IPv4, IP change, expiry, IANA aliases and 429 backoff", flush=True)
             verify_rules(h, geo, a, b)
-            print("PASS provider fallback, measured IP consistency, mandatory country checks, scoped anchors, explicit rebind", flush=True)
+            print("PASS independent exit and country consensus, missing or conflicting evidence, scoped anchors, explicit rebind", flush=True)
+            verify_desktop_binding(h, geo, a, b)
+            print("PASS explicit workspace desktop binding, endpoint independence, stale preview and scope downgrade rejected", flush=True)
             verify_guest(h, geo, live, stream_opened, token)
-            print("PASS offline UTC, live same-zone city change, active socket revocation, lease expiry, restored egress, guest-readiness gate", flush=True)
+            print("PASS offline UTC, live same-zone city change, active socket revocation, immediate timeout revocation, restored egress, guest-readiness gate", flush=True)
 
 
 if __name__ == "__main__":

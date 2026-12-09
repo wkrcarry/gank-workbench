@@ -66,7 +66,7 @@ enum Runtime {
         if mode == .desktop { args += ["--clipboard", spec.clipboardEnabled ? "on" : "off"] }
         if mode == .desktop, let project = spec.desktopProject {
             let folder = try project.resolved(excluding: [root, Bundle.main.bundleURL])
-            args += ["--project", folder.path, "--project-id", project.identity]
+            args += ["--project", folder.path, "--project-id", project.identity, "--project-access", project.accessMode.rawValue]
         }
         if spec.online {
             guard let endpoint = spec.proxyEndpoint, !endpoint.isEmpty else {
@@ -114,11 +114,15 @@ enum Runtime {
     }
 
     private static func exitControl(_ action: String, _ spec: SandboxSpec, arguments: [String] = []) async throws -> String {
-        guard spec.online, let endpoint = spec.proxyEndpoint, !endpoint.isEmpty else {
-            throw WorkspaceError("请先在沙盒设置中保存指定代理。")
-        }
         return try await Task.detached(priority: .userInitiated) {
-            try control(action, spec, arguments: ["--proxy", endpoint] + arguments)
+            var options = isDebianDesktop ? ["--mode", "desktop"] : []
+            if !(isDebianDesktop && action == "exit-status") {
+                guard let endpoint = spec.configuredProxy else {
+                    throw WorkspaceError("请先在沙盒设置中保存指定代理。")
+                }
+                options += ["--proxy", endpoint]
+            }
+            return try control(action, spec, arguments: options + arguments)
         }.value
     }
 

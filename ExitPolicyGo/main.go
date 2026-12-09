@@ -28,15 +28,20 @@ func (o observation) location() exitpolicy.Location {
 }
 
 type request struct {
-	Operation   string       `json:"operation"`
-	Scope       string       `json:"scope"`
-	Anchor      *observation `json:"anchor"`
-	Observation observation  `json:"observation"`
+	Operation   string        `json:"operation"`
+	Scope       string        `json:"scope"`
+	Anchor      *observation  `json:"anchor"`
+	Observation observation   `json:"observation"`
+	Proxy       string        `json:"proxy,omitempty"`
+	Fixture     *probeFixture `json:"fixture,omitempty"`
 }
 
 type response struct {
-	State   exitpolicy.State `json:"state"`
-	Message string           `json:"message"`
+	State       exitpolicy.State `json:"state"`
+	Message     string           `json:"message"`
+	Observation *observation     `json:"observation,omitempty"`
+	Provider    string           `json:"provider,omitempty"`
+	RetryAfter  string           `json:"retry_after,omitempty"`
 }
 
 func evaluate(req request) (exitpolicy.State, string) {
@@ -80,11 +85,18 @@ func evaluate(req request) (exitpolicy.State, string) {
 
 func run(input io.Reader, output io.Writer) error {
 	const maxInput = 16384
-	reply := response{exitpolicy.Unknown, "出口规则请求格式无效"}
+	reply := response{State: exitpolicy.Unknown, Message: "出口规则请求格式无效"}
 	data, err := io.ReadAll(io.LimitReader(input, maxInput+1))
 	var req request
 	if err == nil && len(data) <= maxInput && json.Unmarshal(data, &req) == nil {
-		reply.State, reply.Message = evaluate(req)
+		switch req.Operation {
+		case "observe", "measure", "locate":
+			reply = probe(req)
+		case "validate":
+			reply = validated(req)
+		default:
+			reply.State, reply.Message = evaluate(req)
+		}
 	}
 	return json.NewEncoder(output).Encode(reply)
 }

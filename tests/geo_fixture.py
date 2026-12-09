@@ -1,6 +1,8 @@
 """Local HTTPS origins for public-IP and geolocation checks, behind a CONNECT fixture."""
 import json
+import os
 from pathlib import Path
+import shutil
 import ssl
 import subprocess
 import time
@@ -31,7 +33,10 @@ subjectAltName={names}
 keyUsage=digitalSignature,keyCertSign,keyEncipherment
 extendedKeyUsage=serverAuth
 """)
-        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
+        openssl = "/usr/bin/openssl"
+        if os.name == "nt":
+            openssl = shutil.which("openssl") or Path(shutil.which("git")).resolve().parents[1] / "usr/bin/openssl.exe"
+        subprocess.run([openssl, "req", "-x509", "-nodes", "-newkey", "rsa:2048",
                         "-days", "1", "-keyout", str(key), "-out", str(self.ca),
                         "-config", str(config)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -83,8 +88,8 @@ extendedKeyUsage=serverAuth
                     status, data = b"503 Service Unavailable", b"unavailable"
                 elif host in (self.primary, self.secondary):
                     ip = self.echo_overrides.get(host, self.ip)
-                    # Host probes use curl; the Debian HTTPS probe uses Python's http.client.
-                    if self.guest_ip and b"\r\nuser-agent: curl/" not in request.lower():
+                    # Debian's http.client sends no User-Agent. The host uses Go net/http.
+                    if self.guest_ip and b"\r\nuser-agent:" not in request.lower():
                         ip = self.guest_ip
                     data = (ip + "\n").encode()
                 else:

@@ -1,0 +1,207 @@
+name: Test and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: '1'
+  GO_VERSION: '1.27.5'
+
+jobs:
+  checks:
+    name: Host tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: Windows/share/go.sum
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Test shared exit probe
+        run: go -C ExitPolicyGo test ./...
+      - name: Test Windows integration
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          out="$GITHUB_WORKSPACE/dist/GankWorkbench/runtime"
+          mkdir -p "$out"
+          go -C ExitPolicyGo build -o "$out/exit-policy.exe" .
+          go -C Windows/share test ./...
+          go -C Windows/share build -o "$out/project-share.exe" .
+          python -m pip install -r Windows/requirements.txt
+          python tests/test_windows_host.py -v
+      - name: Test Mac integration
+        if: runner.os == 'macOS'
+        run: |
+          go -C ExitPolicyGo build -o "$RUNNER_TEMP/exit-policy" .
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library Common/ExitPolicy.swift Host/UpstreamExitPolicy.swift Host/ExitGeoCache.swift \
+            Host/ExitPolicyStore.swift tests/ExitPolicyTests.swift -o "$RUNNER_TEMP/exit-policy-tests"
+          "$RUNNER_TEMP/exit-policy-tests" "$RUNNER_TEMP/exit-policy"
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library Common/ExitPolicy.swift \
+            Common/SharedProjectFolder.swift Sources/Workspace.swift tests/WorkspaceClipboardTests.swift \
+            -o "$RUNNER_TEMP/workspace-clipboard-tests"
+          "$RUNNER_TEMP/workspace-clipboard-tests"
+          python3 tests/test_desktop_exit.py
+          python3 tests/test_desktop_storage.py
+          swiftc -swift-version 5 Sources/DesktopStatus.swift tests/DesktopStatusTests.swift -o "$RUNNER_TEMP/desktop-status-tests"
+          "$RUNNER_TEMP/desktop-status-tests"
+
+  macos:
+    name: Mac VM tests and packages
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build CLI, desktop and test runner
+        run: |
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+          command -v gpg
+          bash scripts/build.sh
+          python3 scripts/prepare-debian-desktop.py
+          bash scripts/build.sh --desktop .guest-build/debian/debian-rootfs.tgz
+          bash scripts/build.sh --test-runner
+      - name: Exercise both Mac applications
+        run: |
+          export PATH="$(brew --prefix nss)/bin:$PATH"
+          command -v certutil
+          runner="$PWD/.guest-build/privacy-qa/vm-runner"
+          cli="$PWD/dist/本地工作台.app/Contents/Resources/Linux"
+          desktop="$PWD/dist/Gank 工作台.app/Contents/Resources/DesktopLinux"
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library Host/ClipboardSharing.swift \
+            tests/ClipboardSharingTests.swift -o "$RUNNER_TEMP/clipboard-tests"
+          codesign -f -s - --entitlements Host/VMRunner.entitlements "$RUNNER_TEMP/clipboard-tests"
+          "$RUNNER_TEMP/clipboard-tests" "$desktop"
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library Host/DesktopDrop.swift \
+            Host/DesktopWindow.swift tests/DesktopDropTests.swift -o "$RUNNER_TEMP/desktop-drop-tests"
+          "$RUNNER_TEMP/desktop-drop-tests"
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library Common/BrowserSocket.swift Sources/LoginBrowser.swift \
+            tests/BrowserSurfaceProbe.swift -o "$RUNNER_TEMP/browser-surface-probe"
+          python3 tests/smoke_local.py
+          python3 tests/smoke_timezone.py --runner "$runner" --assets "$cli"
+          python3 tests/browser_smoke.py --runner "$runner" --assets "$cli" --native-probe "$RUNNER_TEMP/browser-surface-probe"
+          python3 tests/smoke_desktop.py
+          python3 tests/smoke_desktop_network.py --runner "$runner" --assets "$desktop"
+          python3 tests/smoke_desktop_drop.py --runner "$runner" --assets "$desktop"
+      - name: Archive tested applications
+        run: python3 scripts/package-release.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: packages-macos-arm64
+          path: dist/release/GankWorkbench-macos-*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  windows:
+    name: Windows VM tests and package
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: Windows/share/go.sum
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Prepare QEMU 10.2 and build the Windows application
+        shell: pwsh
+        run: |
+          python -m pip install -r Windows/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = Join-Path $env:RUNNER_TEMP 'qemu-10.2.exe'
+          $qemu = Join-Path $env:RUNNER_TEMP 'qemu'
+          curl.exe -fLsS --retry 3 -o $installer https://qemu.weilnetz.de/w64/2025/qemu-w64-setup-20251224.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $expected = 'F37D9EE8F498879B7CA92A9959D30CE7971F9894F584DE574F2AC6F5BA925A7265E9D8556D0F56BC75E4E384FC7CAC6BAED78A89C2E42CDBEF109724F01EC16C'
+          if ((Get-FileHash $installer -Algorithm SHA512).Hash -ne $expected) { throw 'QEMU checksum mismatch' }
+          7z x $installer "-o$qemu" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Windows/build.py --qemu $qemu
+      - name: Exercise CLI and desktop with a local TLS proxy
+        run: python tests/smoke_windows.py --mode all
+      - name: Test native desktop integration in an isolated window station
+        run: python tests/test_windows_desktop_window.py
+      - name: Archive tested application
+        run: python scripts/package-release.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: packages-windows-x64
+          path: dist/release/GankWorkbench-windows-*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    name: Publish both platforms
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: dist/release
+      - name: Verify all three packages and publish together
+        working-directory: dist/release
+        shell: bash
+        run: |
+          git fetch --no-tags origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          assets=(GankWorkbench-macos-arm64-cli.zip GankWorkbench-macos-arm64-desktop.zip GankWorkbench-windows-x64.zip)
+          : > SHA256SUMS
+          for archive in "${assets[@]}"; do
+            test -s "$archive"
+            test "$(cut -c67- "$archive.sha256")" = "$archive"
+            cat "$archive.sha256" >> SHA256SUMS
+          done
+          sha256sum --strict --check SHA256SUMS
+          printf 'Tag %s\nCommit %s\n' "$TAG" "$(git rev-parse HEAD)" > BUILD-INFO.txt
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' > draft-status; then
+            if [[ "$(cat draft-status)" == false ]]; then
+              previous="$(mktemp -d)"
+              gh release download "$TAG" -p SHA256SUMS -p BUILD-INFO.txt --dir "$previous"
+              cmp SHA256SUMS "$previous/SHA256SUMS"
+              cmp BUILD-INFO.txt "$previous/BUILD-INFO.txt"
+              echo "These packages are already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --generate-notes --title "$TAG"
+          fi
+          gh release upload "$TAG" "${assets[@]}" SHA256SUMS BUILD-INFO.txt --clobber
+          gh release edit "$TAG" --draft=false

@@ -32,7 +32,7 @@ func TestPolicyBridge(t *testing.T) {
 		{"unknown country", "any", nil, observation{IP: old.IP}, exitpolicy.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, message := evaluate(request{"evaluate", tc.scope, tc.anchor, tc.current})
+			got, message := evaluate(request{Operation: "evaluate", Scope: tc.scope, Anchor: tc.anchor, Observation: tc.current})
 			if got != tc.want {
 				t.Fatalf("got %s (%s), want %s", got, message, tc.want)
 			}

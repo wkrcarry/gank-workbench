@@ -1,13 +1,16 @@
 """Runs as the ordinary Debian user in a disposable desktop with a local Chromium drop target."""
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 
-bridge = runpy.run_path('/run/seed/desktop-drop.py')
+bridge = runpy.run_path(sys.argv[1] if len(sys.argv) > 1 else '/run/seed/desktop-drop.py')
+timeout_scale = float(os.environ.get('WORKBENCH_TEST_TIMEOUT_SCALE', '1'))
 X, Xatom, display = (bridge[key] for key in ('X', 'Xatom', 'display'))
 dpy = display.Display()
 root = dpy.screen().root
@@ -56,7 +59,7 @@ def send_fixture(scratch, position, attach=True):
 
 
 def wait_for_title(prefix, timeout):
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout * timeout_scale
     while time.monotonic() < deadline:
         window = current_window()
         if window and title(window).startswith(prefix):
@@ -72,7 +75,7 @@ def request_batch(kind, position):
 
 
 def wait_for_pointer(pointer, target):
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 12 * timeout_scale
     while pointer.resolve() != target and time.monotonic() < deadline:
         time.sleep(.05)
     assert pointer.resolve(strict=True) == target

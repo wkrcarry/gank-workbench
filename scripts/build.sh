@@ -48,10 +48,14 @@ PY
 fi
 # Only developers need the Go SDK. The application ships one self-contained
 # executable with the two upstream policy files and their embedded IPv4 list.
-if [[ -n "$base_app" ]]; then
+go_cmd="${WORKBENCH_GO:-$(command -v go || true)}"
+if [[ -z "$go_cmd" && -n "$base_app" ]]; then
     cp "$base_app/Contents/Helpers/exit-policy" "$bundle/Contents/Helpers/"
+    # Older base apps only implemented ip/evaluate. Do not ship a helper that
+    # cannot service the current runner, even when reusing verified boot assets.
+    printf '%s' '{"operation":"validate","scope":"any","observation":{"ip":"1.1.1.1","country":"AU","timezone":"UTC"}}' |
+        "$bundle/Contents/Helpers/exit-policy" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r.get("state")=="passed" and r.get("observation",{}).get("timezone") in ("Etc/UTC","UTC") else "基础应用的检测程序过旧，请使用 Go 从源码构建。")'
 else
-    go_cmd="${WORKBENCH_GO:-$(command -v go || true)}"
     [[ -n "$go_cmd" ]] || { echo "从源码构建需要 Go SDK，请安装 Go 或设置 WORKBENCH_GO。" >&2; exit 1; }
     go_cache="${GOCACHE:-$PWD/.guest-build/go-cache}"
     (

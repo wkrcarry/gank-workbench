@@ -1,4 +1,26 @@
-# Gank 工作台（Apple Silicon 本机版）
+# Gank 工作台
+
+## Windows x64
+
+Windows 版入口是 `dist/GankWorkbench/GankWorkbench.exe`。选择工作区后可打开 Claude 桌面版、Claude Code 或 Linux 终端。发行目录包含 QEMU 和 Debian 系统模板，初次打开某个工作区时会创建独立系统盘。Windows 版的运行条件和构建步骤见 [Windows 使用说明](Windows/README.md)。
+
+## 双平台测试和发布
+
+Mac 0.7.1 和 Windows 均支持在前台的 Debian 桌面双向复制文字、图片，以及从 Finder 或资源管理器拖入文件。两端共用 Debian 附件接收程序，每批最多 16 个文件、合计 100 MiB。未被输入区接收的文件可从 `/run/gank-inbox/latest/` 选择。
+
+Mac 和 Windows 从同一份 [Go 出口检测代码](ExitPolicyGo/probe.go) 构建各自的 `exit-policy`。修改 IP 查询、位置服务回退、时区或范围判定后，同一组 Go 测试会在两个系统上运行。工作区设置和系统盘保存在使用它们的设备上。
+
+仓库使用一个 [GitHub Actions 工作流](.github/workflows/release.yml)。
+
+| 触发方式 | 执行内容 | 产物 |
+| --- | --- | --- |
+| 拉取请求或推送到 `main` | 在 Mac 和 Windows 上运行公共检测测试及各自的主机测试 | 两端测试结果 |
+| Actions 中手动运行 **Test and release** | 在同一提交上构建应用，启动两端的命令行和桌面客机，测试通过后打包 | Actions 中可下载两个 Mac ZIP、一个 Windows ZIP 及各自的 SHA-256 |
+| 推送 `v*` 标签 | 执行上述完整构建与测试，核对标签提交和三个包的摘要 | 同一条 GitHub Release，含三个 ZIP、`SHA256SUMS` 和记录提交的 `BUILD-INFO.txt` |
+
+完整 Mac 测试需要注册带有 `self-hosted`、`macOS`、`ARM64` 标签的 Apple Silicon 运行器。使用支持 Apple Virtualization 的 macOS 14 或更高版本，在已登录的图形会话中运行 Actions runner，准备好 Xcode Command Line Tools、Python 3.11+、Homebrew、GnuPG 和 NSS。Windows 流程使用托管的 x64 运行器，自动获取并校验 QEMU。
+
+## Apple Silicon 本机版
 
 双击 `dist/Gank 工作台.app` 可进入 Debian 桌面工作台。命令行版的入口是 `dist/本地工作台.app`。应用会创建默认工作区，使用 macOS 的虚拟化框架，无需安装 Docker、Lima 或额外的后台服务。当前构建面向 Apple Silicon 的 macOS 14 及以上，本次实机为 macOS 27。
 
@@ -42,7 +64,7 @@ Mac 每次复查都通过指定代理向 icanhazip 和 ipify 查询公网 IPv4�
 
 首次启动和断网恢复时，Mac 核验通过后，只向客机开放上述两家 IP 检测服务。Debian 通过应用使用的代理分别查询，两者均与绑定 IP 相符后才开放应用联网。运行中 Mac 约每分钟复查，检测失败或发现主机网络路径变化时切断已有连接。工作区会显示阻断原因和恢复状态，启动时测得的 Debian IP 单独标注。若运行中的客机需要采用新时区，请保存工作并重启。IP 核对反映检测请求经过的出口。按目的地分流的代理可能为其他请求分配不同出口，住宅线路归属也需要独立凭据核验。
 
-出口判定直接编译自 Super Cage v0.1.38 的 `internal/exitpolicy/policy.go` 与 `country.go`。固定 IP 和地区比较、初次绑定、中国大陆出口判定由上游代码执行；网段表编入随包的 `exit-policy`。工作台负责查询代理出口、保存各节点设置和控制客机网络。上游源码固定在提交 `16de33bee979943fcb327803849a418ee00540af`，应用内的 `Contents/Resources/ExitPolicy/` 附有项目与数据的 MIT 许可。
+出口判定直接编译自 Super Cage v0.1.38 的 `internal/exitpolicy/policy.go` 与 `country.go`。固定 IP 和地区比较、初次绑定、中国大陆出口判定由上游代码执行。两端随包的 `exit-policy` 包含网段表，并负责通过指定代理查询出口。各平台保存工作区设置并控制客机网络。上游源码固定在提交 `16de33bee979943fcb327803849a418ee00540af`，随包附有项目与数据的 MIT 许可。
 
 客机没有公网网卡。Claude Code 和登录浏览器通过同一个客机代理端口与上游通信，代理失效时无法直连互联网。使用本人账号时在 Claude Code 内发起登录，或在客机终端运行 `claude auth login`，然后点终端右上方“客机登录窗口”。授权页在客机 Chromium 内打开，Mac 窗口接收画面并发送输入；OAuth 的本机回调地址指向客机自己的回环接口。临时浏览器资料在客机内，关闭客机登录浏览器或关机后清理，CLI 自己保存的授权留在该沙盒的持久盘。授权方式和实际可用性以所用账号和服务为准。[Claude Code 认证](https://code.claude.com/docs/en/authentication)
 
@@ -71,7 +93,7 @@ Mac 每次复查都通过指定代理向 icanhazip 和 ipify 查询公网 IPv4�
 
 需要 Apple Silicon Mac、可用的 Xcode Command Line Tools、Python 3、Go SDK（本次使用 Go 1.26.10）和首次准备 Linux 资源时的互联网连接。可用 `WORKBENCH_GO` 指定本机 Go 可执行文件。最终用户无需安装 Go。
 
-在本目录执行 `./scripts/build.sh`，完成后打开 `dist/本地工作台.app`。开发版使用本机临时签名。xterm.js 6.0.0 的许可证随应用终端资源附带。发布与正式公证另行处理。
+在本目录执行 `./scripts/build.sh`，完成后打开 `dist/本地工作台.app`。当前构建及发布包均使用本机临时签名。xterm.js 6.0.0 的许可证随应用终端资源附带。
 
 也可用 `open "dist/本地工作台.app" --args --shell` 直接进入默认工作区的 Linux 终端；换为 `--claude` 启动原版 CLI。已经运行的应用请使用窗口里的按钮。
 

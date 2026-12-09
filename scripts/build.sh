@@ -10,7 +10,9 @@ if [[ $# -eq 2 && "$1" == "--desktop" ]]; then
     desktop_root="$2"
     [[ -s "$desktop_root" ]] || { echo "找不到 Debian 桌面根文件系统：$desktop_root" >&2; exit 1; }
     app_name="Gank 工作台"
-    base_app="$PWD/dist/本地工作台.app"
+    if [[ -z "${WORKBENCH_DESKTOP_BOOT_ASSETS:-}" ]]; then
+        base_app="$PWD/dist/本地工作台.app"
+    fi
     shift 2
 elif [[ $# -eq 1 && "$1" == "--test-runner" && -z "${WORKBENCH_GO:-$(command -v go || true)}" ]]; then
     base_app="$PWD/dist/本地工作台.app"
@@ -81,7 +83,9 @@ cp ExitPolicyGo/internal/exitpolicy/data/{LICENSE,source.json} "$legal/"
 cp -R Resources/Terminal "$bundle/Contents/Resources/Terminal"
 cp README.md "$bundle/Contents/Resources/使用说明.md"
 resources="$bundle/Contents/Resources"
-if [[ -n "$base_app" ]]; then
+if [[ -n "$desktop_root" && -n "${WORKBENCH_DESKTOP_BOOT_ASSETS:-}" ]]; then
+    boot_assets="$WORKBENCH_DESKTOP_BOOT_ASSETS"
+elif [[ -n "$base_app" ]]; then
     boot_assets="$base_app/Contents/Resources/Linux"
 else
     python3 scripts/prepare-guest.py

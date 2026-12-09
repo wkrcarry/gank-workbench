@@ -135,8 +135,11 @@ def package_desktop(linux, rootfs, output):
         shutil.copyfileobj(base, image)
         init = cpio_entry("init", (source / "init").read_bytes(), stat.S_IFREG | 0o755, 1)
         image.write(gzip.compress(init + cpio_entry("TRAILER!!!", b"", 0, 2), mtime=0))
-    for name in ["modloop", "rootfs.tgz", "workbench-proxy", "project_transfer.py"]:
+    for name in ["modloop", "rootfs.tgz"]:
         subprocess.run(["cp", "-c", linux / "seed" / name, seed], check=True)
+    for script in (ROOT / "Networking/workbench-proxy", SOURCES / "project_transfer.py"):
+        shutil.copyfile(script, seed / script.name)
+        (seed / script.name).chmod(0o755)
     # Bootstrap mke2fs uses only these six small packages from the terminal image.
     for package in ["e2fsprogs", "e2fsprogs-libs", "libblkid", "libcom_err", "libeconf", "libuuid"]:
         (apk,) = (linux / "seed/apks").glob(f"{package}-[0-9]*.apk")

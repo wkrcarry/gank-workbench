@@ -46,6 +46,14 @@ Mac 每次复查都通过指定代理向 icanhazip 和 ipify 查询公网 IPv4�
 
 客机没有公网网卡。Claude Code 和登录浏览器通过同一个客机代理端口与上游通信，代理失效时无法直连互联网。使用本人账号时在 Claude Code 内发起登录，或在客机终端运行 `claude auth login`，然后点终端右上方“客机登录窗口”。授权页在客机 Chromium 内打开，Mac 窗口接收画面并发送输入；OAuth 的本机回调地址指向客机自己的回环接口。临时浏览器资料在客机内，关闭客机登录浏览器或关机后清理，CLI 自己保存的授权留在该沙盒的持久盘。授权方式和实际可用性以所用账号和服务为准。[Claude Code 认证](https://code.claude.com/docs/en/authentication)
 
+## 在 GitHub 构建 Mac 测试版
+
+在仓库的 **Actions → Build macOS** 中选择 **Run workflow**。任务结束后，下载 **Artifacts** 中的 `Gank-macOS-arm64`，解压后可看到应用压缩包 `Gank-macOS-arm64.zip` 和对应的 SHA-256 文件。构建产物保留 7 天。解压应用压缩包即可得到适用于 Apple Silicon 的 `Gank 工作台.app`。
+
+工作流在 GitHub 托管的 Mac 上编译当前提交的 Swift 和 Go 源码，并从本仓库的 `macos-runtime-v1` 预发布版本取得经 SHA-256 锁定的启动资源和 Debian 基础镜像。更新基础镜像时，可以用 `scripts/export-macos-runtime.py` 从已验证的应用包导出构建资源，再发布新资源版本并更新工作流的版本和哈希。
+
+当前产物使用临时签名，仅供测试。从 GitHub 下载后 macOS 可能提示无法验证开发者。面向普通用户站外分发时，应为应用及辅助程序使用 Developer ID Application 签名，启用 Hardened Runtime，提交 Apple 公证，并在打包前附上公证票据。[Apple 站外分发说明](https://developer.apple.com/developer-id/)
+
 ## 从源码构建
 
 需要 Apple Silicon Mac、可用的 Xcode Command Line Tools、Python 3、Go SDK（本次使用 Go 1.26.10）和首次准备 Linux 资源时的互联网连接。可用 `WORKBENCH_GO` 指定本机 Go 可执行文件。最终用户无需安装 Go。

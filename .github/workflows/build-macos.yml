@@ -1,0 +1,56 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Check architecture and run unit tests
+        run: |
+          test "$(uname -m)" = arm64
+          (cd ExitPolicyGo && go test ./...)
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          swiftc -swift-version 5 Sources/DesktopStatus.swift tests/DesktopStatusTests.swift -o "$RUNNER_TEMP/desktop-status-tests"
+          "$RUNNER_TEMP/desktop-status-tests"
+      - name: Get verified guest runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd "$RUNNER_TEMP"
+          asset=gank-macos-arm64-guest-runtime-v1.tar
+          gh release download macos-runtime-v1 --repo "$GH_REPO" --pattern "$asset"
+          echo "d4185eac20fd204a1703b449735f76268c2395c3f4ebc705dccb77a8993ab1f0  $asset" | shasum -a 256 --check
+          mkdir -p "$GITHUB_WORKSPACE/.guest-build"
+          tar -xf "$asset" -C "$GITHUB_WORKSPACE/.guest-build"
+      - name: Compile and package the desktop app
+        env:
+          WORKBENCH_DESKTOP_BOOT_ASSETS: ${{ github.workspace }}/.guest-build/desktop-boot
+        run: |
+          ./scripts/build.sh --desktop .guest-build/debian/debian-rootfs.tgz
+          app='dist/Gank 工作台.app'
+          codesign --verify --deep --strict "$app"
+          mkdir -p output
+          ditto -c -k --keepParent --sequesterRsrc "$app" output/Gank-macOS-arm64.zip
+          (cd output && shasum -a 256 Gank-macOS-arm64.zip > Gank-macOS-arm64.zip.sha256)
+      - name: Upload application and checksum
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Gank-macOS-arm64
+          path: output/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

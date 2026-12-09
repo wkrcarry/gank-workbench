@@ -48,7 +48,7 @@ Mac 每次复查都通过指定代理向 icanhazip 和 ipify 查询公网 IPv4�
 
 ## 在 GitHub 构建 Mac 应用
 
-在仓库的 **Actions → Build macOS** 中选择 **Run workflow**。任务结束后，下载 **Artifacts** 中的 `Gank-macOS-arm64`，解压后可看到应用压缩包 `Gank-macOS-arm64.zip` 和对应的 SHA-256 文件。构建产物保留 7 天。解压应用压缩包即可得到适用于 Apple Silicon 的 `Gank 工作台.app`。
+在仓库的 **Actions → Build macOS** 中选择 **Run workflow**。任务结束后，下载 **Artifacts** 中的 `Gank-macOS-arm64`，解压后可看到应用压缩包 `Gank-macOS-arm64.zip` 和对应的 SHA-256 文件。新构建包沿用仓库的 Actions 保留期，当前为 90 天；每个包的到期时间可在对应构建记录中查看。解压应用压缩包即可得到适用于 Apple Silicon 的 `Gank 工作台.app`。
 
 工作流在 GitHub 托管的 Mac 上编译当前提交的 Swift 和 Go 源码，并从本仓库的 `macos-runtime-v1` 预发布版本取得经 SHA-256 锁定的启动资源和 Debian 基础镜像。更新基础镜像时，可以用 `scripts/export-macos-runtime.py` 从已验证的应用包导出构建资源，再发布新资源版本并更新工作流的版本和哈希。
 

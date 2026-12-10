@@ -557,7 +557,7 @@ private struct DesktopSettingsView: View {
                 Text(project.accessMode == .readOnly ? "只读共享 · Mac 上的文件受写入保护" : "读写共享 · 编辑和删除会直接作用于 Mac 原件")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                Text("尚未共享本机文件夹").foregroundStyle(.secondary)
+                Text("未选择文件夹，也可以直接打开 Claude。").foregroundStyle(.secondary)
             }
             HStack {
                 Button(spec.desktopProject == nil ? "选择文件夹…" : "更换文件夹…") { model.chooseProject(spec) }
@@ -569,14 +569,6 @@ private struct DesktopSettingsView: View {
                     }
                     Button("取消共享") { model.changeProject(spec) { nil } }
                 }
-            }
-            Divider()
-            Text("沙盒工作副本").font(.headline)
-            Text("在 Debian 的文件选择窗口按 Ctrl+L，输入 /run/工作副本 即可打开。停止沙盒后可导入或导出副本。")
-                .font(.callout).textSelection(.enabled)
-            HStack {
-                Button("导入工作副本…") { model.transfer(spec, importing: true) }
-                Button("导出副本供审阅…") { model.transfer(spec, importing: false) }
             }
             Divider()
             HStack {

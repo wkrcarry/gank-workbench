@@ -112,24 +112,29 @@ def prepare():
     print(f"Prepared verified guest assets: {ASSETS}")
 
 
+def copy_debian_package(seed, cached, pool_path, digest, snapshot_id):
+    """Keep a verified Debian package, including its license, in the read-only seed."""
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fetch((cached, f"https://deb.debian.org/debian/pool/main/{pool_path}", digest))
+    except subprocess.CalledProcessError:
+        fetch((cached, f"https://snapshot.debian.org/file/{snapshot_id}", digest))
+    shutil.copyfile(cached, seed / cached.name)
+
+
 def package_desktop(linux, rootfs, output):
     """Reuse the verified boot kernel and add the Debian first-boot entry point."""
     source = ROOT / "Resources/Debian"
     seed = output / "seed"
     apks = seed / "apks"
     apks.mkdir(parents=True)
-    # Keep the original Debian package (including its license) in the read-only
-    # seed. Existing desktops can use it without altering their persistent root.
-    agent = "spice-vdagent_0.22.1-4.1+deb13u1_arm64.deb"
-    cache = BUILD / "clipboard"
-    cache.mkdir(parents=True, exist_ok=True)
-    package = cache / "spice-vdagent.deb"
-    digest = "262de60f4aca3ee00d748f85e6f46d3f1dbf97b27c70843998a58fb27004a745"
-    try:
-        fetch((package, f"https://deb.debian.org/debian/pool/main/s/spice-vdagent/{agent}", digest))
-    except subprocess.CalledProcessError:
-        fetch((package, "https://snapshot.debian.org/file/bc8718446cc73ba71128b33d885e798c6a25a0b4", digest))
-    shutil.copyfile(package, seed / package.name)
+    copy_debian_package(seed, BUILD / "clipboard/spice-vdagent.deb",
+                        "s/spice-vdagent/spice-vdagent_0.22.1-4.1+deb13u1_arm64.deb",
+                        "262de60f4aca3ee00d748f85e6f46d3f1dbf97b27c70843998a58fb27004a745",
+                        "bc8718446cc73ba71128b33d885e798c6a25a0b4")
+    copy_debian_package(seed, BUILD / "panel/tint2.deb", "t/tint2/tint2_17.0.1-1.2_arm64.deb",
+                        "6f957aab718094cdffeba7fd270f9bd0161bc12fda9be898f9680b93bb7c2e90",
+                        "0776310a1233d611d9eb0e3f2175b80aae37c885")
     subprocess.run(["cp", "-c", linux / "vmlinuz", output], check=True)
     with (linux / "initramfs").open("rb") as base, (output / "initramfs").open("wb") as image:
         shutil.copyfileobj(base, image)

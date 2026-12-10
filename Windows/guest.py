@@ -60,6 +60,8 @@ def setup(config):
         previous.write_text(json.dumps([shortcut.name, str(project)]))
     Path("/run/wb-project").write_text(str(project))
     if config.get("desktop"):
+        cmd("dpkg-deb", "-x", MEDIA / "tint2.deb", "/run/workbench-panel")
+        cmd("install", "-m", "0755", MEDIA / "open-claude", "/run/workbench-panel/open-claude")
         cmd("install", "-d", "-m", "0755", "/run/workbench-drops", "/run/gank-inbox")
         import pwd
         user = pwd.getpwnam("sandbox")

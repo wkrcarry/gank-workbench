@@ -136,6 +136,22 @@ GUEST_PY
 """
 
 
+def with_test_keyring(text):
+    # Keep first-run dialogs clear of the X11 surface in disposable UI tests.
+    launch = 'gnome-keyring-daemon --start --components=secrets >/dev/null'
+    assert text.count(launch) == 1
+    unlock = f"printf '%s' '{secrets.token_hex(24)}' | gnome-keyring-daemon --unlock >/dev/null"
+    alias = ("gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets "
+             "--method org.freedesktop.Secret.Service.SetAlias default "
+             "/org/freedesktop/secrets/collection/login >/dev/null")
+    return text.replace(launch, "\n".join((unlock, launch, alias)))
+
+
+def initialize_test_keyring(seed):
+    user_script = seed / "desktop-session.sh"
+    user_script.write_text(with_test_keyring(user_script.read_text()))
+
+
 def test_assets(source, scratch, screenshot):
     assets = scratch / "DesktopLinux"
     subprocess.run(["cp", "-cR", source, assets], check=True)
@@ -153,17 +169,7 @@ def test_assets(source, scratch, screenshot):
     script.write_text(script.read_text().replace(announce, probe + "\n" + announce))
     shutil.copy2(Path(__file__).with_name("shared_project_probe.py"), assets / "seed")
     if screenshot:
-        # Provision a normal encrypted login keyring in this temporary guest so
-        # its first-time setup prompt does not cover the Claude window in the PNG.
-        user_script = assets / "seed" / "desktop-session.sh"
-        launch = 'gnome-keyring-daemon --start --components=secrets >/dev/null'
-        text = user_script.read_text()
-        assert text.count(launch) == 1
-        unlock = f"printf '%s' '{secrets.token_hex(24)}' | gnome-keyring-daemon --unlock >/dev/null"
-        alias = ("gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets "
-                 "--method org.freedesktop.Secret.Service.SetAlias default "
-                 "/org/freedesktop/secrets/collection/login >/dev/null")
-        user_script.write_text(text.replace(launch, "\n".join((unlock, launch, alias))))
+        initialize_test_keyring(assets / "seed")
     return assets
 
 

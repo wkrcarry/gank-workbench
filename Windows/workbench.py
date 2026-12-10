@@ -30,6 +30,12 @@ class Workbench:
         root.title("Gank 工作台")
         root.geometry("810x535")
         root.minsize(735, 510)
+        self.menubar = tk.Menu(root)
+        cli = tk.Menu(self.menubar, tearoff=False)
+        cli.add_command(label="导入项目副本…", command=lambda: self.invoke(self.launch, "import"))
+        cli.add_command(label="导出项目副本…", command=lambda: self.invoke(self.launch, "export"))
+        self.menubar.add_cascade(label="命令行", menu=cli)
+        root.configure(menu=self.menubar)
         outer = ttk.Frame(root, padding=16)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
@@ -61,15 +67,19 @@ class Workbench:
         ttk.Label(panel, text="出口范围").grid(row=5, column=0, sticky="w")
         self.button(rules, "命令行出口规则", self.rebind).pack(side="left", padx=5)
         self.button(rules, "绑定桌面出口 IP", lambda: self.rebind(desktop=True)).pack(side="left")
-        ttk.Label(panel, text="桌面共享目录").grid(row=6, column=0, sticky="nw", pady=5)
+        ttk.Label(panel, text="本机项目").grid(row=6, column=0, sticky="nw", pady=5)
         share = ttk.Frame(panel)
         share.grid(row=6, column=1, sticky="ew")
         self.project_text = tk.StringVar()
         ttk.Label(share, textvariable=self.project_text, wraplength=410).pack(anchor="w")
         row = ttk.Frame(share)
         row.pack(anchor="w")
-        self.button(row, "授权文件夹…", self.choose).pack(side="left")
-        self.button(row, "取消共享", lambda: self.project(None)).pack(side="left", padx=5)
+        self.choose_button = self.button(row, "选择文件夹…", self.choose)
+        self.choose_button.grid(row=0, column=0)
+        self.access_button = self.button(row, "允许直接写入…", self.toggle_access)
+        self.access_button.grid(row=0, column=1, padx=5)
+        self.revoke_button = self.button(row, "取消共享", lambda: self.project(None))
+        self.revoke_button.grid(row=0, column=2)
         self.clipboard = tk.BooleanVar()
         check = ttk.Checkbutton(share, text="桌面处于前台时同步文字和图片", variable=self.clipboard)
         check.pack(anchor="w")
@@ -80,16 +90,8 @@ class Workbench:
         self.button(actions, "打开 Claude 桌面版", lambda: self.launch("desktop")).pack(side="left", padx=5)
         self.button(actions, "Claude Code", lambda: self.launch("claude")).pack(side="left")
         self.button(actions, "Linux 终端", lambda: self.launch("shell")).pack(side="left", padx=5)
-        copies = ttk.Frame(panel)
-        copies.grid(row=8, column=0, columnspan=2, sticky="w", pady=4)
-        self.kind = tk.StringVar(value="命令行系统盘")
-        self.kind_box = ttk.Combobox(copies, width=13, state="readonly", textvariable=self.kind,
-                                    values=["命令行系统盘", "桌面系统盘"])
-        self.kind_box.pack(side="left")
-        self.button(copies, "导入项目副本", lambda: self.launch("import")).pack(side="left", padx=5)
-        self.button(copies, "导出项目副本", lambda: self.launch("export")).pack(side="left")
         util = ttk.Frame(panel)
-        util.grid(row=9, column=0, columnspan=2, sticky="w", pady=4)
+        util.grid(row=8, column=0, columnspan=2, sticky="w", pady=4)
         self.stop_button = ttk.Button(util, text="停止沙盒", state="disabled", command=self.stop)
         self.stop_button.pack(side="left")
         self.browser_button = ttk.Button(util, text="客机登录浏览器", state="disabled", command=self.browser)
@@ -101,13 +103,14 @@ class Workbench:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.after(120, self.poll)
 
+    def invoke(self, command, *args):
+        try:
+            command(*args)
+        except Exception as error:
+            messagebox.showerror("Gank 工作台", str(error), parent=self.root)
+
     def button(self, parent, title, command):
-        def invoke():
-            try:
-                command()
-            except Exception as error:
-                messagebox.showerror("Gank 工作台", str(error), parent=self.root)
-        widget = ttk.Button(parent, text=title, command=invoke)
+        widget = ttk.Button(parent, text=title, command=lambda: self.invoke(command))
         self.controls.append(widget)
         return widget
 
@@ -130,7 +133,19 @@ class Workbench:
         self.clipboard.set(self.current["shareClipboard"])
         for key, var in self.fields.items():
             var.set(self.current[key])
-        self.project_text.set((self.current["project"] or {}).get("path", "未共享"))
+        project = self.current["project"]
+        self.choose_button.configure(text="更换文件夹…" if project else "选择文件夹…")
+        if project:
+            writable = project["access"] == "rw"
+            access = "读写共享" if writable else "只读共享"
+            self.project_text.set(f"{access}　{project['path']}\nDebian 路径　/mnt/host-project/{Path(project['path']).name}")
+            self.access_button.configure(text="恢复只读" if writable else "允许直接写入…")
+            self.access_button.grid()
+            self.revoke_button.grid()
+        else:
+            self.project_text.set("未选择文件夹，可直接打开 Claude 桌面版。")
+            self.access_button.grid_remove()
+            self.revoke_button.grid_remove()
         self.scope_changed()
 
     def select(self, _):
@@ -186,18 +201,28 @@ class Workbench:
         self.refresh()
 
     def choose(self):
-        folder = filedialog.askdirectory(title="允许 Debian 和 Claude 直接读写此文件夹", parent=self.root)
+        folder = filedialog.askdirectory(title="选择要与 Debian 只读共享的本机文件夹", parent=self.root)
         if folder:
-            writable = messagebox.askyesnocancel("项目授权", "允许 Debian 修改此目录吗？选择“否”授予只读权限。",
-                                                 default="no", parent=self.root)
-            if writable is not None:
-                self.project(grant(folder, "rw" if writable else "ro"))
+            self.project(grant(folder))
+
+    def toggle_access(self):
+        project = self.current["project"]
+        if project["access"] == "rw":
+            self.project(dict(project, access="ro"))
+            return
+        path = project["path"]
+        if messagebox.askyesno("允许直接写入", f"允许 Debian 和 Claude 修改或删除此目录中的 Windows 原件？\n{path}",
+                               default="no", parent=self.root):
+            updated = grant(path, "rw")
+            if updated["identity"] != project["identity"]:
+                raise ValueError("共享目录已移动或被替换，请重新选择。")
+            self.project(updated)
 
     def busy(self, value):
         for item in self.controls:
             item.configure(state="disabled" if value else "normal")
-        for box in (self.combo, self.kind_box):
-            box.configure(state="disabled" if value else "readonly")
+        self.combo.configure(state="disabled" if value else "readonly")
+        self.menubar.entryconfigure("命令行", state="disabled" if value else "normal")
         self.list.configure(state="disabled" if value else "normal")
         self.stop_button.configure(state="normal" if value and self.active else "disabled")
         self.browser_button.configure(state="disabled")
@@ -251,9 +276,8 @@ class Workbench:
             folder = filedialog.askdirectory(title="选择项目副本目录" if mode == "import" else "导出到新子目录", parent=self.root)
             if not folder:
                 return
-        desktop_disk = self.kind.get() == "桌面系统盘"
         self.active = Session(self.current, mode, lambda msg: self.events.put(("status", msg)),
-                              self.persist, folder, desktop_disk=desktop_disk and mode in ("import", "export"))
+                              self.persist, folder)
         if mode == "desktop":
             self.desktop = DesktopWindow(self.root, self.active)
         self.busy(True)

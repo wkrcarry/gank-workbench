@@ -14,4 +14,7 @@ fi
 xdg-mime default workbench-browser.desktop x-scheme-handler/http x-scheme-handler/https text/html
 xdg-mime default com.anthropic.Claude.desktop x-scheme-handler/claude
 export BROWSER=/run/seed/workbench-browser
-claude-desktop --disable-gpu --proxy-server=http://127.0.0.1:17895
+xsetroot -solid '#363839'
+/run/seed/open-claude &
+# Keep the desktop available even when Claude closes its last window or quits.
+/run/workbench-panel/usr/bin/tint2 -c /run/seed/tint2rc

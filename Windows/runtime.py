@@ -126,10 +126,13 @@ class Session:
         if self.mode == "desktop":
             files["check-desktop-exit.py"] = content(DEBIAN / "check-desktop-exit.py")
             files["bound-ip"] = config["bound_ip"].encode("ascii")
-        if self.mode == "desktop":
             config.update(desktop=True, clipboard=self.spec["shareClipboard"])
             files["desktop-drop.py"] = content(DEBIAN / "desktop-drop.py")
+            files["open-claude"] = content(DEBIAN / "open-claude")
+            files["tint2rc"] = content(DEBIAN / "tint2rc").replace(
+                b"/run/seed/open-claude", b"/run/workbench-panel/open-claude")
             assets = RUNTIME / "desktop-assets"
+            files["tint2.deb"] = assets / "tint2.deb"
             for entry in assets.glob("*.whl"):
                 files[entry.name] = entry
             if config["clipboard"]:

@@ -35,6 +35,9 @@ def package(qemu, go):
         download(assets / url.rsplit("/", 1)[1], url, "sha256", digest)
     download(assets / "xclip.deb", "https://deb.debian.org/debian/pool/main/x/xclip/xclip_0.13-4_amd64.deb",
              "sha256", "14203d9a0138996c647d603fcadd79e6765a0a124f606e386215325ac13ece76")
+    # Keep the complete package, including /usr/share/doc/tint2/copyright.
+    download(assets / "tint2.deb", "https://deb.debian.org/debian/pool/main/t/tint2/tint2_17.0.1-1.2_amd64.deb",
+             "sha256", "cf87a1119787d7bfae48007806c9c42f73e7309c8c1a2f931478d8d2bfc4c51e")
     compile_go(go, ROOT / "ExitPolicyGo", rt / "exit-policy.exe")
     compile_go(go, HERE / "share", rt / "project-share.exe")
     target = rt / "qemu"
@@ -59,7 +62,7 @@ def package(qemu, go):
     for name in ("launch.sh", "session.sh", "browser.sh", "guest.py", "guest-clipboard.py"):
         args += ["--add-data", f"{HERE / name};."]
     for name in ("Guest/terminal.sh", "Guest/project_transfer.py", "Debian/check-desktop-exit.py", "Debian/workbench-browser.desktop",
-                 "Debian/desktop-drop.py"):
+                 "Debian/desktop-drop.py", "Debian/open-claude", "Debian/tint2rc"):
         args += ["--add-data", f"{ROOT / 'Resources' / name};guest-assets"]
     subprocess.run(args + [HERE / "workbench.py"], check=True)
     shutil.copytree(STAGE / "dist/GankWorkbench", DIST, dirs_exist_ok=True)

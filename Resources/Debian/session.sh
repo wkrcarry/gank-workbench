@@ -140,6 +140,7 @@ mount -t devpts -o mode=0620,gid=5 devpts /dev/pts
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 install -d -m 1777 /tmp/.X11-unix
+dpkg-deb -x /run/seed/tint2.deb /run/workbench-panel
 install -Dm0644 /run/seed/workbench-browser.desktop /usr/local/share/applications/workbench-browser.desktop
 install -d -m 0755 /etc/xdg/xdg-desktop-portal
 printf '[preferred]\ndefault=gtk\n' > /etc/xdg/xdg-desktop-portal/openbox-portals.conf

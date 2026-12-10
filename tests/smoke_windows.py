@@ -18,6 +18,7 @@ import store
 import network
 from clipboard_sync import ClipboardChannel, ClipboardSync
 from desktop_drop import DesktopDrop
+from smoke_desktop import with_test_keyring
 from smoke_desktop_network import local_proxy
 
 
@@ -42,6 +43,18 @@ def fixture_proxy(root, fixture=None):
 
         with patch.object(network, "helper_reply", test_request), patch.object(runtime, "iso", test_iso):
             yield "http://" + address
+
+
+@contextmanager
+def panel_test_media():
+    write_iso = runtime.iso
+    def test_iso(output, files, label):
+        files = {**files, "panel_guest_probe.py": Path(__file__).with_name("panel_guest_probe.py"),
+                 "session.sh": with_test_keyring(files["session.sh"].decode("utf-8")).encode("utf-8")}
+        write_iso(output, files, label)
+
+    with patch.object(runtime, "iso", test_iso):
+        yield
 
 
 def browser_callback(vm):
@@ -156,7 +169,7 @@ def main():
             print("CLI window, offline isolation, persistent disk and project copy passed.", flush=True)
         if args.mode in ("desktop", "all"):
             proxy_context = nullcontext(args.proxy) if args.proxy else fixture_proxy(root)
-            with proxy_context as address:
+            with proxy_context as address, panel_test_media():
                 sample = network.observe(runtime.RUNTIME / "exit-policy.exe", address, "fixed")
                 spec.update(proxy=address, project=store.grant(project, "rw"), desktopRule={"scope":"fixed", "anchor":sample})
                 with smoke(session("desktop"), ready) as vm:
@@ -165,6 +178,10 @@ def main():
 
 
 def desktop_checks(vm, project):
+    report = vm.command("runuser -u sandbox -- env HOME=/home/sandbox DISPLAY=:0 WORKBENCH_TEST_TIMEOUT_SCALE=4 "
+                        "timeout 420 python3 /run/workbench/panel_guest_probe.py", timeout=435)
+    assert report.strip() == b"QA-PANEL=restore,reopen", report
+    print("Taskbar restored the original Claude window and the launcher reopened Claude after closing it.", flush=True)
     assert vm.command("ls /sys/class/net").strip() == b"lo"
     share = "'/mnt/host-project/演示项目'"
     assert vm.command("runuser -u sandbox -- cat " + share + "/.from-host") == b"hello"

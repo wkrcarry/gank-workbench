@@ -1,0 +1,42 @@
+# Panel background
+rounded = 0
+border_width = 0
+background_color = #282a2c 100
+
+# Launcher and active window
+rounded = 5
+border_width = 0
+background_color = #484b4e 100
+background_color_hover = #575a5d 100
+
+panel_items = PT
+panel_position = bottom center horizontal
+panel_size = 100% 40
+panel_padding = 6 5 8
+panel_background_id = 1
+panel_layer = top
+strut_policy = follow_size
+disable_transparency = 1
+mouse_effects = 1
+
+button = new
+button_text = 打开 Claude
+button_icon = /usr/share/icons/hicolor/32x32/apps/claude-desktop.png
+button_max_icon_size = 20
+button_font = Sans 10
+button_font_color = #ffffff 100
+button_padding = 10 0 6
+button_background_id = 2
+button_lclick_command = /run/seed/open-claude
+
+taskbar_mode = single_desktop
+taskbar_padding = 0 0 4
+task_icon = 1
+task_text = 1
+task_font = Sans 10
+task_font_color = #e5e5e5 100
+task_iconified_font_color = #d5d5d5 100
+task_active_background_id = 2
+task_maximum_size = 220 30
+task_padding = 8 2 5
+mouse_left = toggle_iconify

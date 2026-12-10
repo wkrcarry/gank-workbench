@@ -53,6 +53,7 @@ jobs:
           go -C Windows/share build -o "$out/project-share.exe" .
           python -m pip install -r Windows/requirements.txt
           python tests/test_windows_host.py -v
+          python tests/test_windows_project_ui.py -v
       - name: Test Mac integration
         if: runner.os == 'macOS'
         run: |

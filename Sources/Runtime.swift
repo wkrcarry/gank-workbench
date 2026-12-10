@@ -6,6 +6,8 @@ enum WorkbenchMode: String {
 }
 
 enum Runtime {
+    static let localForwarderEndpoint = "http://127.0.0.1:17868"
+
     static var root: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ClaudeSandbox", isDirectory: true)
@@ -45,7 +47,19 @@ enum Runtime {
         return res.appendingPathComponent(isDebianDesktop ? "DesktopLinux" : "Linux", isDirectory: true)
     }
 
-    static func launch(_ spec: SandboxSpec, mode: WorkbenchMode) throws -> Process {
+    static func proxyBridge(for spec: SandboxSpec) throws -> ManagedProxyBridge? {
+        guard isDebianDesktop, let credential = spec.desktopProxyCredential else { return nil }
+        return try ManagedProxyBridge(profile: ProxyCredentialStore.load(credential))
+    }
+
+    private static func resolvedProxy(_ spec: SandboxSpec, bridge: ManagedProxyBridge?) throws -> SandboxSpec {
+        guard isDebianDesktop, spec.desktopProxyCredential != nil else { return spec }
+        guard let bridge, bridge.isRunning else { throw WorkspaceError("工作区的代理转发尚未启动，请重新打开。") }
+        return spec.usingHTTPProxy(bridge.endpoint)
+    }
+
+    static func launch(_ workspace: SandboxSpec, mode: WorkbenchMode, bridge: ManagedProxyBridge? = nil) throws -> Process {
+        let spec = try resolvedProxy(workspace, bridge: bridge)
         try spec.validate()
         guard (mode == .desktop) == isDebianDesktop else {
             throw WorkspaceError(isDebianDesktop ? "请使用「打开 Claude 桌面版」或 --desktop 启动。"
@@ -116,12 +130,15 @@ enum Runtime {
     private static func exitControl(_ action: String, _ spec: SandboxSpec, arguments: [String] = []) async throws -> String {
         return try await Task.detached(priority: .userInitiated) {
             var options = isDebianDesktop ? ["--mode", "desktop"] : []
-            if !(isDebianDesktop && action == "exit-status") {
-                guard let endpoint = spec.configuredProxy else {
-                    throw WorkspaceError("请先在沙盒设置中保存指定代理。")
-                }
-                options += ["--proxy", endpoint]
+            if isDebianDesktop && action == "exit-status" {
+                return try control(action, spec, arguments: options + arguments)
             }
+            let bridge = try proxyBridge(for: spec)
+            defer { bridge?.stop() }
+            guard let endpoint = try resolvedProxy(spec, bridge: bridge).configuredProxy else {
+                throw WorkspaceError("请先在沙盒设置中保存指定代理。")
+            }
+            options += ["--proxy", endpoint]
             return try control(action, spec, arguments: options + arguments)
         }.value
     }

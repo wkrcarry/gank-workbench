@@ -10,11 +10,21 @@ struct SandboxSpec: Codable, Identifiable {
     var proxyEndpoint: String?
     var desktopProject: SharedProjectFolder? = nil
     var shareClipboard: Bool? = nil
+    var desktopProxyCredential: UUID? = nil
     var clipboardEnabled: Bool { shareClipboard ?? true }
+    var hasDesktopProxy: Bool { desktopProxyCredential != nil || configuredProxy != nil }
 
     var configuredProxy: String? {
         guard online, let proxyEndpoint else { return nil }
         return (try? HTTPProxyEndpoint(proxyEndpoint))?.url
+    }
+
+    func usingHTTPProxy(_ address: String?) -> Self {
+        var copy = self
+        copy.online = address != nil
+        copy.proxyEndpoint = address
+        copy.desktopProxyCredential = nil
+        return copy
     }
 
     func validate() throws {

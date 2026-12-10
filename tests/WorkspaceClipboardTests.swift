@@ -10,6 +10,15 @@ struct WorkspaceClipboardTests {
         let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","name":"Work","hostname":"work","cpus":2,"memoryMiB":4096,"online":false}"#.utf8)
         var restored = try JSONDecoder().decode(SandboxSpec.self, from: legacy)
         precondition(restored.clipboardEnabled)
+        precondition(!restored.hasDesktopProxy && restored.desktopProxyCredential == nil)
+        let credentialID = UUID()
+        restored.desktopProxyCredential = credentialID
+        let managed = try JSONDecoder().decode(SandboxSpec.self, from: JSONEncoder().encode(restored))
+        precondition(managed.hasDesktopProxy && managed.desktopProxyCredential == credentialID)
+        let direct = managed.usingHTTPProxy("http://127.0.0.1:17868")
+        precondition(direct.hasDesktopProxy && direct.desktopProxyCredential == nil)
+        precondition(direct.configuredProxy == "http://127.0.0.1:17868")
+        precondition(!direct.usingHTTPProxy(nil).hasDesktopProxy)
         for enabled in [false, true] {
             restored.shareClipboard = enabled
             let saved = try JSONEncoder().encode(restored)

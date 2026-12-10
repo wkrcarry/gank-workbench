@@ -64,6 +64,9 @@ jobs:
             Common/SharedProjectFolder.swift Sources/Workspace.swift tests/WorkspaceClipboardTests.swift \
             -o "$RUNNER_TEMP/workspace-clipboard-tests"
           "$RUNNER_TEMP/workspace-clipboard-tests"
+          swiftc -swift-version 5 -target arm64-apple-macos14.0 Common/ExitPolicy.swift Sources/ManagedProxy.swift \
+            tests/ManagedProxyTests.swift -o "$RUNNER_TEMP/managed-proxy-tests"
+          "$RUNNER_TEMP/managed-proxy-tests"
           python3 tests/test_desktop_exit.py
           python3 tests/test_desktop_storage.py
           swiftc -swift-version 5 Sources/DesktopStatus.swift tests/DesktopStatusTests.swift -o "$RUNNER_TEMP/desktop-status-tests"

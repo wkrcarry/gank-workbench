@@ -18,13 +18,26 @@ final class VMConsole: ObservableObject, Identifiable {
     private var started = false
     private var wantsStop = false
     private var desktopFailure: ((String) -> Void)?
+    private var bridge: ManagedProxyBridge?
     weak var web: WKWebView?
 
-    init(_ spec: SandboxSpec, mode: WorkbenchMode) throws {
+    init(_ spec: SandboxSpec, mode: WorkbenchMode, bridge: ManagedProxyBridge? = nil) throws {
         self.spec = spec
         self.mode = mode
-        process = try Runtime.launch(spec, mode: mode)
+        do { process = try Runtime.launch(spec, mode: mode, bridge: bridge) }
+        catch {
+            Self.stopBridge(bridge)
+            throw error
+        }
+        self.bridge = bridge
     }
+
+    private nonisolated static func stopBridge(_ bridge: ManagedProxyBridge?) {
+        guard let bridge else { return }
+        DispatchQueue.global(qos: .utility).async { bridge.stop() }
+    }
+
+    deinit { Self.stopBridge(bridge) }
 
     func startDesktop(onFailure: @escaping (String) -> Void) {
         desktopFailure = onFailure
@@ -66,10 +79,12 @@ final class VMConsole: ObservableObject, Identifiable {
                     }
                 }
             }
-            readers.notify(queue: queue) { [weak self] in
+            // Keep the session and its dedicated proxy until the runner actually exits.
+            readers.notify(queue: queue) { [self, bridge] in
                 proc.waitUntilExit()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                bridge?.stop()
+                DispatchQueue.main.async {
+                    self.bridge = nil
                     try? self.input.fileHandleForWriting.close()
                     self.ended = true
                     self.notice = proc.terminationStatus == 0 ? "沙盒已关闭" : "启动程序退出，状态码 " + String(proc.terminationStatus)
@@ -81,6 +96,8 @@ final class VMConsole: ObservableObject, Identifiable {
                 }
             }
         } catch {
+            Self.stopBridge(bridge)
+            bridge = nil
             ended = true
             notice = error.localizedDescription
             desktopFailure?(notice)
@@ -117,6 +134,8 @@ final class VMConsole: ObservableObject, Identifiable {
 
     func stop(completion: ((Bool) -> Void)? = nil) {
         guard started, !ended else {
+            Self.stopBridge(bridge)
+            bridge = nil
             ended = true
             completion?(true)
             return

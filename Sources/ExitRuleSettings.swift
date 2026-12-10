@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ExitRuleSettings: View {
     let spec: SandboxSpec
+    var initialPreview: ExitObservation? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var saved: ExitPolicyRecord?
     @State private var scope = ExitScope.country
@@ -15,7 +16,11 @@ struct ExitRuleSettings: View {
             Text(Runtime.isDebianDesktop ? "工作区出口绑定" : "出口规则").font(.title2.weight(.semibold))
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
                 GridRow { Text("沙盒"); Text(spec.name) }
-                GridRow { Text("代理地址"); Text(spec.proxyEndpoint ?? "").textSelection(.enabled) }
+                GridRow {
+                    Text("代理地址")
+                    Text(Runtime.isDebianDesktop && spec.desktopProxyCredential != nil ? "工作台管理的供应商代理" : spec.proxyEndpoint ?? "")
+                        .textSelection(.enabled)
+                }
                 if let saved {
                     if !Runtime.isDebianDesktop {
                         GridRow {
@@ -71,7 +76,12 @@ struct ExitRuleSettings: View {
             }
         }
         .padding(24).frame(width: 490)
-        .onAppear { perform("正在读取规则…", work: load) }
+        .onAppear {
+            perform("正在读取规则…") {
+                try await load()
+                preview = initialPreview
+            }
+        }
         .interactiveDismissDisabled(busy != nil)
         .alert(saved?.anchor == nil ? "绑定这个出口？" : (Runtime.isDebianDesktop ? "更换工作区绑定 IP？" : "替换此代理的出口基准？"), isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }),
                presenting: preview) { observed in

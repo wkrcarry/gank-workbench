@@ -75,18 +75,29 @@ private final class SandboxWorkspace: ObservableObject {
         try spec.validate()
         var updated = items
         let index = updated.firstIndex { $0.id == spec.id }
+        let previousCredential = index.flatMap { items[$0].desktopProxyCredential }
         if let index { updated[index] = spec } else { updated.append(spec) }
         try WorkspaceStore.save(updated)
         items = updated
         selection = spec.id
         report(index == nil ? "已创建「\(spec.name)」。Linux 环境已随应用准备。"
                : "已保存「\(spec.name)」的设置。若沙盒正在运行，请先停止再启动以应用修改。")
+        discardUnusedCredential(previousCredential)
     }
 
     func start(_ spec: SandboxSpec, mode: WorkbenchMode) {
+        if mode == .desktop, spec.desktopProxyCredential != nil {
+            run("正在连接工作区代理…", work: { try Runtime.proxyBridge(for: spec) },
+                finish: { bridge in self.openConsole(spec, mode: mode, bridge: bridge) })
+        } else {
+            openConsole(spec, mode: mode)
+        }
+    }
+
+    private func openConsole(_ spec: SandboxSpec, mode: WorkbenchMode, bridge: ManagedProxyBridge? = nil) {
         if mode == .desktop { lastDesktopMeasurement.removeValue(forKey: spec.id) }
         do {
-            let terminal = try VMConsole(spec, mode: mode)
+            let terminal = try VMConsole(spec, mode: mode, bridge: bridge)
             session = terminal
             WorkbenchAppDelegate.session = terminal
             if mode == .desktop {
@@ -139,10 +150,50 @@ private final class SandboxWorkspace: ObservableObject {
 
     func saveProxy(_ address: String, for spec: SandboxSpec) throws {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updated = spec
-        updated.proxyEndpoint = value.isEmpty ? nil : try HTTPProxyEndpoint(value).url
-        updated.online = updated.proxyEndpoint != nil
-        try save(updated)
+        try save(spec.usingHTTPProxy(value.isEmpty ? nil : try HTTPProxyEndpoint(value).url))
+    }
+
+    func configureProxy(_ profile: ManagedProxyProfile?, for spec: SandboxSpec) async throws -> ExitObservation {
+        let localEndpoint = Runtime.localForwarderEndpoint
+        let observed = try await Task.detached(priority: .userInitiated) {
+            guard try !Runtime.isRunning(spec) else {
+                throw WorkspaceError("请先停止这个工作区，再更换代理。")
+            }
+            let bridge = try profile.map { try ManagedProxyBridge(profile: $0) }
+            defer { bridge?.stop() }
+            let candidate = spec.usingHTTPProxy(bridge?.endpoint ?? localEndpoint)
+            do { return try await Runtime.previewExit(candidate) }
+            catch {
+                if profile == nil {
+                    throw WorkspaceError("本机转发器验证失败。请检查转发器是否在 17868 端口运行，或改选「供应商账号」。\n" + error.localizedDescription)
+                }
+                throw error
+            }
+        }.value
+
+        guard var updated = items.first(where: { $0.id == spec.id }) else {
+            throw WorkspaceError("此工作区已删除。")
+        }
+        if let profile {
+            let id = UUID()
+            try await Task.detached { try ProxyCredentialStore.save(profile, for: id) }.value
+            updated.desktopProxyCredential = id
+            do { try save(updated) }
+            catch {
+                try ProxyCredentialStore.remove(id)
+                throw error
+            }
+        } else {
+            try save(updated.usingHTTPProxy(localEndpoint))
+        }
+        if !isError { report("代理配置已保存，检测到的出口为 " + observed.ip + "。") }
+        return observed
+    }
+
+    private func discardUnusedCredential(_ id: UUID?) {
+        guard let id, !items.contains(where: { $0.desktopProxyCredential == id }) else { return }
+        do { try ProxyCredentialStore.remove(id) }
+        catch { report("工作区已更新，旧代理凭据未能从钥匙串移除。\n" + error.localizedDescription, error: true) }
     }
 
     func chooseProject(_ spec: SandboxSpec) {
@@ -193,6 +244,7 @@ private final class SandboxWorkspace: ObservableObject {
             if self.selection == spec.id { self.selection = updated.first?.id }
             self.observedRunning.removeValue(forKey: spec.id)
             self.report("已删除「\(spec.name)」。")
+            self.discardUnusedCredential(spec.desktopProxyCredential)
         })
     }
 
@@ -251,11 +303,17 @@ private final class SandboxWorkspace: ObservableObject {
     }
 }
 
+private struct ExitRuleTarget: Identifiable {
+    let spec: SandboxSpec
+    var preview: ExitObservation? = nil
+    var id: UUID { spec.id }
+}
+
 private struct WorkspaceView: View {
     @ObservedObject var model: SandboxWorkspace
     @State private var editor: EditorTarget?
     @State private var deleting: SandboxSpec?
-    @State private var exitRules: SandboxSpec?
+    @State private var exitRules: ExitRuleTarget?
     @State private var bindingRevision = 0
 
     var body: some View {
@@ -286,7 +344,11 @@ private struct WorkspaceView: View {
                             if Runtime.isDebianDesktop {
                                 DesktopSettingsView(model: model, spec: spec, bindingRevision: bindingRevision,
                                     edit: { editor = EditorTarget(existing: spec) },
-                                    rules: { exitRules = spec }, remove: { deleting = spec }).id(spec.id)
+                                    rules: { preview in
+                                        if let current = model.items.first(where: { $0.id == spec.id }) {
+                                            exitRules = ExitRuleTarget(spec: current, preview: preview)
+                                        }
+                                    }, remove: { deleting = spec }).id(spec.id)
                             } else {
                                 details(spec)
                             }
@@ -333,7 +395,9 @@ private struct WorkspaceView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
-        .sheet(item: $exitRules, onDismiss: { bindingRevision += 1 }) { spec in ExitRuleSettings(spec: spec) }
+        .sheet(item: $exitRules, onDismiss: { bindingRevision += 1 }) { target in
+            ExitRuleSettings(spec: target.spec, initialPreview: target.preview)
+        }
         .sheet(item: $editor) { target in SandboxEditor(model: model, existing: target.existing) }
         .alert("删除这个沙盒？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -381,7 +445,7 @@ private struct WorkspaceView: View {
         HStack {
             Button("编辑设置") { editor = EditorTarget(existing: spec) }
             if spec.online, spec.proxyEndpoint?.isEmpty == false {
-                Button("出口规则…") { exitRules = spec }
+                Button("出口规则…") { exitRules = ExitRuleTarget(spec: spec) }
             }
             Button("删除…", role: .destructive) { deleting = spec }
         }
@@ -401,25 +465,28 @@ private struct DesktopSettingsView: View {
     let spec: SandboxSpec
     let bindingRevision: Int
     let edit: () -> Void
-    let rules: () -> Void
+    let rules: (ExitObservation?) -> Void
     let remove: () -> Void
     @State private var address: String
+    @State private var showingProxySetup = false
+    @State private var savedPreview: ExitObservation?
     @State private var proxyError = ""
     @State private var binding: ExitPolicyRecord?
     @State private var bindingError = ""
 
     init(model: SandboxWorkspace, spec: SandboxSpec, bindingRevision: Int, edit: @escaping () -> Void,
-         rules: @escaping () -> Void, remove: @escaping () -> Void) {
+         rules: @escaping (ExitObservation?) -> Void, remove: @escaping () -> Void) {
         self.model = model
         self.spec = spec
         self.bindingRevision = bindingRevision
         self.edit = edit
         self.rules = rules
         self.remove = remove
-        _address = State(initialValue: spec.online ? spec.proxyEndpoint ?? "" : "")
+        _address = State(initialValue: spec.desktopProxyCredential == nil ? spec.configuredProxy ?? "" : "")
     }
 
-    private var unsaved: Bool { address != (spec.online ? spec.proxyEndpoint ?? "" : "") }
+    private var directAddress: String { spec.desktopProxyCredential == nil ? spec.configuredProxy ?? "" : "" }
+    private var unsaved: Bool { address != directAddress }
 
     private var boundAddressText: String {
         if let binding { return binding.anchor?.ip ?? "尚未绑定" }
@@ -441,12 +508,19 @@ private struct DesktopSettingsView: View {
                 Spacer()
                 Button("打开 Claude 桌面版") { model.start(spec, mode: .desktop) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(unsaved || spec.configuredProxy == nil || binding?.anchor == nil)
+                    .disabled(unsaved || !spec.hasDesktopProxy || binding?.anchor == nil)
             }
             Divider()
-            Text("网络代理").font(.headline)
             HStack {
-                TextField("http://主机:端口", text: $address).textFieldStyle(.roundedBorder)
+                Text("网络代理").font(.headline)
+                Spacer()
+                Button("一键配置代理…") { showingProxySetup = true }
+            }
+            if spec.desktopProxyCredential != nil {
+                Label("供应商代理 · 工作台自动连接", systemImage: "checkmark.circle")
+            }
+            HStack {
+                TextField(spec.desktopProxyCredential == nil ? "http://主机:端口" : "切换到其他 HTTP 代理地址", text: $address).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("HTTP 代理地址").onSubmit { if unsaved { saveProxy() } }
                     .onChange(of: address) { _, _ in proxyError = "" }
                 Button("保存代理", action: saveProxy).disabled(!unsaved)
@@ -458,8 +532,8 @@ private struct DesktopSettingsView: View {
                 GridRow {
                     Text("工作区绑定 IP").foregroundStyle(.secondary)
                     Text(boundAddressText).textSelection(.enabled)
-                    Button(binding?.anchor == nil ? "绑定出口…" : "更换绑定…", action: rules)
-                        .disabled(spec.configuredProxy == nil || unsaved)
+                    Button(binding?.anchor == nil ? "绑定出口…" : "更换绑定…") { rules(nil) }
+                        .disabled(!spec.hasDesktopProxy || unsaved)
                 }
                 GridRow {
                     Text("Debian 实测 IP").foregroundStyle(.secondary)
@@ -469,7 +543,7 @@ private struct DesktopSettingsView: View {
             }
             if !bindingError.isEmpty {
                 Text(bindingError).font(.callout).foregroundStyle(.red)
-            } else if unsaved || spec.configuredProxy == nil {
+            } else if unsaved || !spec.hasDesktopProxy {
                 Text("请先保存 HTTP 代理地址。").font(.callout).foregroundStyle(.secondary)
             } else if binding != nil && binding?.anchor == nil {
                 Text("首次启动前，请检测并绑定工作区出口。").font(.callout).foregroundStyle(.secondary)
@@ -518,7 +592,18 @@ private struct DesktopSettingsView: View {
                 Button("删除沙盒…", role: .destructive, action: remove)
             }
         }.disabled(model.progress != nil || !model.canSave)
-        .onChange(of: spec.configuredProxy) { _, proxy in address = proxy ?? "" }
+        .onChange(of: directAddress) { _, value in address = value }
+        .sheet(isPresented: $showingProxySetup, onDismiss: {
+            guard let preview = savedPreview else { return }
+            savedPreview = nil
+            if binding?.anchor?.ip != preview.ip { rules(preview) }
+        }) {
+            ProxySetupView(editingProvider: spec.desktopProxyCredential != nil) { profile in
+                savedPreview = try await model.configureProxy(profile, for: spec)
+                address = profile == nil ? Runtime.localForwarderEndpoint : ""
+                proxyError = ""
+            }
+        }
         .task(id: bindingRevision) {
             binding = nil
             bindingError = ""
@@ -630,7 +715,8 @@ private struct SandboxEditor: View {
                                online: online,
                                proxyEndpoint: online ? upstream : nil,
                                desktopProject: current?.desktopProject,
-                               shareClipboard: Runtime.isDebianDesktop ? clipboardEnabled : current?.shareClipboard)
+                               shareClipboard: Runtime.isDebianDesktop ? clipboardEnabled : current?.shareClipboard,
+                               desktopProxyCredential: current?.desktopProxyCredential)
         do {
             try model.save(spec)
             dismiss()
